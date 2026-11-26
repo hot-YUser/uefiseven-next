@@ -79,7 +79,7 @@ python3 -m unittest discover -s tests -v
 
 ## Important Hardware & Deployment Notes / 使用須知與已知限制
 
-1. **Secure Boot must be Disabled**: Neither Windows 7 nor UefiSeven supports UEFI Secure Boot.
+1. **Secure Boot must be Disabled**: Neither Windows 7 nor UefiSeven supports factory UEFI Secure Boot on UEFI Class 3 hardware. *(Heard media claims that "KB5017361 added native Secure Boot to Windows 7"? Read our primary-source debunking and 2026 DBX/CA analysis in [`docs/SECURE_BOOT_RESEARCH.md`](docs/SECURE_BOOT_RESEARCH.md).)*
 2. **USB Creation when `install.wim` > 4 GB**: Write the ISO using **Rufus** (GPT / UEFI, automatic UEFI:NTFS) or **Ventoy**.
 3. **Interactive UI Difference in `--mode full`**: Because Stage 2 launches `X:\setup.exe /noreboot`, Windows 7's `autorun.dll` automatically skips the initial *"Install Now / Repair your computer"* splash and opens `Sources\setup.exe` directly on the Language selection screen. At the end of Phase 1, Setup shows *"Setup will continue after restarting your computer"* with a `Close` button, exits cleanly with code `0`, `UefiSevenSetup.vbs` patches the target GPT ESP in ~1 second, and WinPE automatically reboots into Phase 2. *(To access Startup Repair, press `Shift+F10` and run `X:\sources\recovery\RecEnv.exe`, or use `--mode stage1-only`.)*
 4. **Hardware Requiring Writable `0xC0000` Shadow RAM**: Upstream UefiSeven 1.30 installs its FakeVESA INT 10h stub at `0xC0000`. Firmware that permanently locks `0xC0000` without `EFI_LEGACY_REGION(2)_PROTOCOL` or writable MTRR (including stock QEMU OVMF unless Q35 PAM1/PAM2 is unlocked, and certain AMD/OEM laptops — see upstream Issues #7, #22, #72) will print `Unable to unlock VGA ROM memory at C0000, aborting`. This is an upstream UefiSeven/firmware constraint, not an ISO integration defect.
@@ -92,6 +92,7 @@ python3 -m unittest discover -s tests -v
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Binary & protocol architecture (El Torito, FAT12 LFN, PE/GUID, WinPE 3.1 `winpeshl.exe` & `/noreboot` internals).
 - [`docs/VERIFICATION.md`](docs/VERIFICATION.md) — Reproducible live QEMU + WHPX + OVMF (UEFI Class 3) & SeaBIOS (Legacy BIOS) end-to-end test procedures and observed results.
+- [`docs/SECURE_BOOT_RESEARCH.md`](docs/SECURE_BOOT_RESEARCH.md) — Windows 7 Secure Boot & **KB5017361** primary-source research report (debunking media myths, Authenticode/PE evidence, UEFI Class 3 `vga.sys` bottleneck, and 2024–2026 BlackLotus DBX / 2011 CA expiration impact).
 
 ## License
 
