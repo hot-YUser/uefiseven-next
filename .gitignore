@@ -1,14 +1,34 @@
-__pycache__/
-*.py[cod]
+# Build directories and CMake artifacts
+build/
+out/
+cmake-build-*/
+CMakeUserPresets.json
+.cache/
+
+# Compiled binaries and objects
+*.exe
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+*.ilk
+*.dSYM/
+
+# Output artifacts & downloaded upstream binaries (never commit binaries/ISOs)
 *.iso
 *.wim
-*.bin
-*.qcow2
-*.fd
-*.zip
 *.efi
-build/
-dist/
-*.egg-info/
-work/
-manifest*.json
+*.zip
+*.bin
+*.img
+*.qcow2
+*.log
+build-manifest*.json
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

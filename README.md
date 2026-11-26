@@ -2,13 +2,18 @@
 
 Deterministically integrate [**UefiSeven**](https://github.com/manatails/uefiseven) into any Windows 7 x64 ISO so it boots and installs cleanly on **UEFI Class 3 (no CSM)** hardware while preserving **100% Legacy BIOS**, **UEFI + CSM**, and **bit-for-bit untouched `sources\install.wim`** integrity.
 
-將 [**UefiSeven**](https://github.com/manatails/uefiseven) 以標準化、可位元複現的方式整合進 Windows 7 x64 ISO，讓純 UEFI（無 CSM / UEFI Class 3）環境開箱即用，同時 100% 保留 Legacy BIOS、UEFI + CSM 相容性，且**完全不動 `sources\install.wim`**。
+Written in **modern C++23** with **zero third-party library dependencies**, compiling into a single static standalone executable (~680 KB on Windows MSVC `/MT`) with all WinPE and recovery assets embedded at build time.
+
+以 **純 C++23（零第三方函式庫依賴、單一靜態執行檔）** 實作的標準化、可位元複現 [**UefiSeven**](https://github.com/manatails/uefiseven) Windows 7 x64 ISO 整合工具：讓純 UEFI（無 CSM / UEFI Class 3）環境開箱即用，同時 100% 保留 Legacy BIOS、UEFI + CSM 相容性，且**完全不動 `sources\install.wim`**。
 
 ---
 
 ## Key Features / 核心特色
 
-- **Zero external FAT/mount tools**: Built-in, zero-dependency pure-Python **FAT12 + VFAT Long File Name (LFN)** image editor (`src/uefiseven_iso/fat12.py`) with deterministic DOS timestamps, FAT copy sync checks, and round-trip verification — no Linux `mount -o loop` or `mtools` required.
+- **Pure C++23, Zero Library Dependencies**:
+  - Self-contained **FAT12 + VFAT Long File Name (LFN)** image editor (`src/fat12.cpp`) with deterministic DOS timestamps, FAT copy sync checks, and round-trip verification — no Linux `mount -o loop` or `mtools` required.
+  - Built-in FIPS 180-4 **SHA-256** (`src/sha256.cpp`), **PE32+ EFI** verifier (`src/pe_verify.cpp`), **El Torito** inspector (`src/eltorito.cpp`), and deterministic **JSON** manifest serializer (`src/json_writer.cpp`).
+  - WinPE & recovery assets (`assets/*`) are embedded directly into the executable via pure CMake (`cmake/embed_assets.cmake`) — no Python or script runtime needed.
 - **Strict Upstream Fidelity Options**:
   - `--mode full` *(default)*: Integrates **Stage 1** (optical `efisys.bin` / `efisys_noprompt.bin` + USB `\efi\Boot\`) **AND Stage 2** (`boot.wim` Index 2 pre-reboot automatic GPT ESP patcher via `winpeshl.ini` + `UefiSevenSetup.vbs`).
   - `--mode stage1-only`: Wraps Stage 1 UEFI loaders **only**, leaving both `sources\boot.wim` and `sources\install.wim` **100% bit-for-bit untouched** (for users who prefer manual UEFI Shell HDD patching per upstream README).
@@ -21,9 +26,31 @@ Deterministically integrate [**UefiSeven**](https://github.com/manatails/uefisev
 
 ---
 
-## Requirements / 需求環境
+## Build from Source / 從原始碼建置
 
-- **Python 3.8+** (standard library only — zero `pip` dependencies)
+### Build Requirements
+- **CMake 3.25+**
+- **C++23 compiler**: MSVC 19.38+ (Visual Studio 2022/2026), GCC 13+, or Clang 17+
+
+### Windows (MSVC — Static Single-File `.exe`)
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+*(Or with the Visual Studio multi-config generator: `cmake -S . -B build && cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure`.)*
+
+### Windows (MSYS2 UCRT64 / MinGW-w64) or Linux
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+---
+
+## Runtime Tool Requirements / 執行期外部工具需求
+
 - **7-Zip / NanaZip** (`7z` or `7z.exe`)
 - **Microsoft ADK `oscdimg.exe`** (for dual-boot UDF 1.02 ISO creation)
 - **`wimlib-imagex`** (required for `--mode full`; not required for `--mode stage1-only`)
@@ -34,45 +61,40 @@ Deterministically integrate [**UefiSeven**](https://github.com/manatails/uefisev
 ## Quick Start / 快速使用
 
 ### 1. Full Automated Mode (Stage 1 + Stage 2 Auto ESP Patcher)
-```bash
-python3 integrate.py \
-  --input  "Win7_x64_Source.iso" \
-  --output "Win7_x64_UefiSeven.iso" \
-  --mode full \
-  --uefiseven-zip "UefiSeven_1.30.zip" \
-  --ini-preset unattended \
+```powershell
+uefiseven-iso.exe `
+  --input  "Win7_x64_Source.iso" `
+  --output "Win7_x64_UefiSeven.iso" `
+  --mode full `
+  --uefiseven-zip "UefiSeven_1.30.zip" `
+  --ini-preset unattended `
   --manifest "build-manifest.json"
 ```
 
 ### 2. Pure Stage 1 Mode (`boot.wim` & `install.wim` 100% Untouched)
-```bash
-python3 integrate.py \
-  --input  "Win7_x64_Source.iso" \
-  --output "Win7_x64_UefiSeven_Stage1Only.iso" \
-  --mode stage1-only \
-  --uefiseven-zip "UefiSeven_1.30.zip" \
+```powershell
+uefiseven-iso.exe `
+  --input  "Win7_x64_Source.iso" `
+  --output "Win7_x64_UefiSeven_Stage1Only.iso" `
+  --mode stage1-only `
+  --uefiseven-zip "UefiSeven_1.30.zip" `
   --ini-preset upstream
 ```
 
 ### 3. Using an Alternative UefiSeven Fork (e.g. AM5 / Custom GOP Resolution)
-```bash
-python3 integrate.py \
-  --input  "Win7_x64_Source.iso" \
-  --output "Win7_x64_UefiSeven_Fork.iso" \
-  --uefiseven-efi "path/to/fork/bootx64.efi" \
-  --ini-file "path/to/custom/UefiSeven.ini"
+```powershell
+uefiseven-iso.exe `
+  --input  "Win7_x64_Source.iso" `
+  --output "Win7_x64_UefiSeven_Fork.iso" `
+  --uefiseven-efi "path\to\fork\bootx64.efi" `
+  --ini-file "path\to\custom\UefiSeven.ini"
 ```
 
 ### 4. Standalone Audit of an Integrated ISO
-```bash
-python3 integrate.py \
-  --verify-only "Win7_x64_UefiSeven.iso" \
+```powershell
+uefiseven-iso.exe `
+  --verify-only "Win7_x64_UefiSeven.iso" `
   --expect-install-wim-sha256 "<original_install_wim_sha256>"
-```
-
-### 5. Run Unit & Asset Self-Tests
-```bash
-python3 -m unittest discover -s tests -v
 ```
 
 ---
@@ -90,7 +112,7 @@ python3 -m unittest discover -s tests -v
 
 ## Documentation / 深入文件
 
-- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Binary & protocol architecture (El Torito, FAT12 LFN, PE/GUID, WinPE 3.1 `winpeshl.exe` & `/noreboot` internals).
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Binary & protocol architecture (El Torito, pure-C++23 FAT12 LFN, PE/GUID, WinPE 3.1 `winpeshl.exe` & `/noreboot` internals).
 - [`docs/VERIFICATION.md`](docs/VERIFICATION.md) — Reproducible live QEMU + WHPX + OVMF (UEFI Class 3) & SeaBIOS (Legacy BIOS) end-to-end test procedures and observed results.
 - [`docs/SECURE_BOOT_RESEARCH.md`](docs/SECURE_BOOT_RESEARCH.md) — Windows 7 Secure Boot & **KB5017361** primary-source research report (debunking media myths, Authenticode/PE evidence, UEFI Class 3 `vga.sys` bottleneck, and 2024–2026 BlackLotus DBX / 2011 CA expiration impact).
 

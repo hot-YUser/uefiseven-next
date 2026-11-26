@@ -27,10 +27,11 @@ Windows 7 x64 supports UEFI bootloaders (`bootmgfw.efi`, `winload.efi`), but its
 | **ISO Root BootMgr** | `\bootmgr.efi` (loaded by `cdboot.efi` over UDF) | `bootmgr.efi` (`669,568 B`) | **`16`** | N/A | **No (MUST stay untouched)** |
 | **Legacy BIOS** | El Torito Platform `0x00` → `\boot\etfsboot.com` | `etfsboot.com` (`4,096 B`) | N/A | N/A | **No (100% preserved)** |
 
-### Pure-Python Deterministic FAT12 + VFAT LFN Editor (`fat12.py`)
+### Pure-C++23 Deterministic FAT12 + VFAT LFN Editor (`src/fat12.cpp`)
 Both `BOOTX64.ORIGINAL.EFI` (20 chars) and `UefiSeven.ini` (13 chars) exceed 8.3 limits and require **Microsoft VFAT Long File Name (LFN)** entries inside the 1.44 MB FAT12 `efisys.bin`:
-- `fat12.py` validates the FAT12 BPB, preserves `EFISECTOR` volume label and original timestamps on `BOOTX64.ORIGINAL.EFI`, generates spec-compliant 8.3 short names (`BOOTX6~1.EFI`, `UEFISE~1.INI`) with exact rotating checksums, writes reverse-ordered UTF-16LE LFN directory entries, updates both FAT12 tables identically, and runs a full cross-link/cluster-chain validation pass.
-- Output images were cross-verified simultaneously by: (1) `fat12.py` round-trip parser, (2) Windows `7z.exe`, (3) Linux kernel `mount -o loop,ro -t vfat`, and (4) live EDK2 OVMF `Fat.efi` (`FatDxe`).
+- `Fat12Image` (`include/uefiseven_iso/fat12.hpp`, `src/fat12.cpp`) validates the FAT12 BPB, preserves `EFISECTOR` volume label and original timestamps on `BOOTX64.ORIGINAL.EFI`, generates spec-compliant 8.3 short names (`BOOTX6~1.EFI`, `UEFISE~1.INI`) with exact rotating checksums, writes reverse-ordered UTF-16LE LFN directory entries, updates both FAT12 tables identically, and runs a full cross-link/cluster-chain validation pass using `std::expected<T, std::string>`.
+- Output images were cross-verified simultaneously by: (1) `Fat12Image` round-trip parser, (2) Windows `7z.exe`, (3) Linux kernel `mount -o loop,ro -t vfat`, and (4) live EDK2 OVMF `Fat.efi` (`FatDxe`).
+- WinPE and recovery assets (`assets/*`) are embedded at build time via `cmake/embed_assets.cmake` into `constexpr std::array<std::uint8_t, N>` tables, keeping the final CLI a zero-dependency standalone executable.
 
 ---
 

@@ -1,0 +1,844 @@
+#include "uefiseven_iso/integrator.hpp"
+#include "uefiseven_iso/bytes.hpp"
+#include "uefiseven_iso/eltorito.hpp"
+#include "uefiseven_iso/embedded_assets.hpp"
+#include "uefiseven_iso/fat12.hpp"
+#include "uefiseven_iso/pe_verify.hpp"
+#include "uefiseven_iso/process.hpp"
+#include "uefiseven_iso/sha256.hpp"
+
+#include <algorithm>
+#include <array>
+#include <format>
+#include <iostream>
+
+namespace uefiseven_iso {
+namespace {
+
+struct TempDirGuard {
+    std::filesystem::path path;
+    bool active{false};
+    bool prune_parent_if_named{false};
+
+    ~TempDirGuard() {
+        if (!active || path.empty()) {
+            return;
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        if (prune_parent_if_named && path.parent_path().filename() == "WorkUefiIntegratorTmp") {
+            std::filesystem::remove(path.parent_path(), ec);
+        }
+    }
+};
+
+std::expected<std::pair<std::vector<std::uint8_t>, std::optional<std::vector<std::uint8_t>>>, std::string>
+load_uefiseven_payload(
+    const std::optional<std::filesystem::path>& uefiseven_zip,
+    const std::optional<std::filesystem::path>& uefiseven_efi,
+    IniPreset ini_preset,
+    const std::optional<std::filesystem::path>& ini_file,
+    const std::filesystem::path& seven_zip,
+    const std::filesystem::path& work_root) {
+    std::vector<std::uint8_t> efi_bytes;
+    std::optional<std::vector<std::uint8_t>> upstream_ini;
+
+    if (uefiseven_efi.has_value()) {
+        auto r = read_file_bytes(*uefiseven_efi);
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        efi_bytes = std::move(*r);
+    } else if (uefiseven_zip.has_value()) {
+        const auto zip_dir = work_root / "u7_zip_extract";
+        std::error_code ec;
+        std::filesystem::create_directories(zip_dir, ec);
+        auto res = run_tool({
+            seven_zip.string(),
+            "x",
+            "-y",
+            format_path_for(seven_zip, *uefiseven_zip),
+            "-o" + format_path_for(seven_zip, zip_dir),
+        });
+        if (!res) {
+            return std::unexpected(res.error());
+        }
+
+        std::optional<std::filesystem::path> found_efi;
+        std::optional<std::filesystem::path> found_ini;
+        for (const auto& entry : std::filesystem::recursive_directory_iterator(zip_dir, ec)) {
+            if (!entry.is_regular_file(ec)) {
+                continue;
+            }
+            const std::string fname = entry.path().filename().string();
+            if (!found_efi.has_value() && iequals_ascii(fname, "bootx64.efi")) {
+                found_efi = entry.path();
+            } else if (!found_ini.has_value() && iequals_ascii(fname, "uefiseven.ini")) {
+                found_ini = entry.path();
+            }
+        }
+        if (!found_efi.has_value()) {
+            return std::unexpected("No bootx64.efi found inside " + uefiseven_zip->string());
+        }
+        auto r_efi = read_file_bytes(*found_efi);
+        if (!r_efi) {
+            return std::unexpected(r_efi.error());
+        }
+        efi_bytes = std::move(*r_efi);
+        if (found_ini.has_value()) {
+            auto r_ini = read_file_bytes(*found_ini);
+            if (!r_ini) {
+                return std::unexpected(r_ini.error());
+            }
+            upstream_ini = std::move(*r_ini);
+        }
+    } else {
+        return std::unexpected("Provide either --uefiseven-zip or --uefiseven-efi");
+    }
+
+    auto efi_info = inspect_pe_efi(efi_bytes);
+    if (!efi_info) {
+        return std::unexpected("Invalid UefiSeven EFI binary: " + efi_info.error());
+    }
+    if (!efi_info->is_uefi_x64_app()) {
+        return std::unexpected(std::format(
+            "UefiSeven binary is not a valid PE32+ x64 EFI application "
+            "(machine=0x{:x}, opt=0x{:x}, subsys={})",
+            efi_info->machine, efi_info->opt_magic, efi_info->subsystem));
+    }
+
+    std::optional<std::vector<std::uint8_t>> ini_bytes;
+    if (ini_file.has_value()) {
+        auto r = read_file_bytes(*ini_file);
+        if (!r) {
+            return std::unexpected(r.error());
+        }
+        ini_bytes = std::move(*r);
+    } else if (ini_preset == IniPreset::None) {
+        ini_bytes = std::nullopt;
+    } else if (ini_preset == IniPreset::Upstream) {
+        if (upstream_ini.has_value()) {
+            ini_bytes = std::move(upstream_ini);
+        } else {
+            std::string s(reinterpret_cast<const char*>(assets::kUefiSevenUnattendedIni.data()),
+                          assets::kUefiSevenUnattendedIni.size());
+            if (const auto pos = s.find("skiperrors=1"); pos != std::string::npos) {
+                s.replace(pos, 12, "skiperrors=0");
+            }
+            ini_bytes = std::vector<std::uint8_t>(s.begin(), s.end());
+        }
+    } else {
+        ini_bytes = std::vector<std::uint8_t>(
+            assets::kUefiSevenUnattendedIni.begin(), assets::kUefiSevenUnattendedIni.end());
+    }
+
+    return std::pair{std::move(efi_bytes), std::move(ini_bytes)};
+}
+
+std::string mode_to_string(IntegrationMode m) noexcept {
+    return (m == IntegrationMode::Full) ? "full" : "stage1-only";
+}
+
+std::string preset_to_string(IniPreset p) noexcept {
+    switch (p) {
+        case IniPreset::Unattended: return "unattended";
+        case IniPreset::Upstream: return "upstream";
+        case IniPreset::None: return "none";
+    }
+    return "unattended";
+}
+
+} // namespace
+
+std::expected<std::vector<std::uint8_t>, std::string> normalize_crlf_ascii(
+    std::span<const std::uint8_t> data, std::string_view name) {
+    for (std::uint8_t b : data) {
+        if (b >= 0x80U) {
+            return std::unexpected(std::format(
+                "{} contains non-ASCII byte: 0x{:02x}", name, static_cast<unsigned>(b)));
+        }
+    }
+    std::vector<std::uint8_t> out;
+    out.reserve(data.size() + data.size() / 16);
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        if (data[i] == '\r') {
+            if (i + 1 < data.size() && data[i + 1] == '\n') {
+                ++i;
+            }
+            out.push_back('\r');
+            out.push_back('\n');
+        } else if (data[i] == '\n') {
+            out.push_back('\r');
+            out.push_back('\n');
+        } else {
+            out.push_back(data[i]);
+        }
+    }
+    return out;
+}
+
+std::optional<std::filesystem::path> find_case_insensitive(
+    const std::filesystem::path& base, std::span<const std::string_view> rel_parts) {
+    std::error_code ec;
+    std::filesystem::path cur = base;
+    for (std::string_view part : rel_parts) {
+        if (!std::filesystem::is_directory(cur, ec)) {
+            return std::nullopt;
+        }
+        std::optional<std::filesystem::path> matched;
+        for (const auto& entry : std::filesystem::directory_iterator(cur, ec)) {
+            if (iequals_ascii(entry.path().filename().string(), part)) {
+                matched = entry.path();
+                break;
+            }
+        }
+        if (!matched.has_value()) {
+            return std::nullopt;
+        }
+        cur = std::move(*matched);
+    }
+    return cur;
+}
+
+std::expected<JsonValue, std::string> patch_fat12_efisys(
+    const std::filesystem::path& efisys_path,
+    std::span<const std::uint8_t> u7_efi,
+    std::optional<std::span<const std::uint8_t>> u7_ini) {
+    auto raw = read_file_bytes(efisys_path);
+    if (!raw) {
+        return std::unexpected(raw.error());
+    }
+    const std::size_t original_size = raw->size();
+
+    auto img = Fat12Image::from_bytes(std::move(*raw));
+    if (!img) {
+        return std::unexpected(img.error());
+    }
+    auto orig_boot = img->read_file("EFI/BOOT/BOOTX64.EFI");
+    if (!orig_boot) {
+        return std::unexpected(orig_boot.error());
+    }
+    auto orig_info = inspect_pe_efi(*orig_boot);
+    if (!orig_info) {
+        return std::unexpected(orig_info.error());
+    }
+    if (!orig_info->is_uefiseven_chainload_compatible()) {
+        return std::unexpected(std::format(
+            "{} EFI/BOOT/BOOTX64.EFI failed UefiSeven CheckBootMgrGuid (subsys={}, guid_aligned8={})",
+            efisys_path.filename().string(), orig_info->subsystem, orig_info->bootmgr_guid_aligned8));
+    }
+
+    if (auto r = img->rename_file("EFI/BOOT", "BOOTX64.EFI", "BOOTX64.ORIGINAL.EFI"); !r) {
+        return std::unexpected(r.error());
+    }
+    if (auto r = img->write_file("EFI/BOOT/BOOTX64.EFI", u7_efi); !r) {
+        return std::unexpected(r.error());
+    }
+    if (u7_ini.has_value()) {
+        if (auto r = img->write_file("EFI/BOOT/UefiSeven.ini", *u7_ini); !r) {
+            return std::unexpected(r.error());
+        }
+    }
+
+    auto patched_bytes = img->to_bytes();
+    if (!patched_bytes) {
+        return std::unexpected(patched_bytes.error());
+    }
+    if (patched_bytes->size() != original_size) {
+        return std::unexpected("FAT12 size unexpectedly changed for " + efisys_path.filename().string());
+    }
+
+    // Round-trip verification through fresh parser
+    auto verify_img = Fat12Image::from_bytes(*patched_bytes);
+    if (!verify_img) {
+        return std::unexpected("Round-trip FAT12 parse failed: " + verify_img.error());
+    }
+    if (auto v = verify_img->validate(); !v) {
+        return std::unexpected("Round-trip FAT12 validate failed: " + v.error());
+    }
+    auto chk_u7 = verify_img->read_file("EFI/BOOT/BOOTX64.EFI");
+    auto chk_orig = verify_img->read_file("EFI/BOOT/BOOTX64.ORIGINAL.EFI");
+    if (!chk_u7 || !std::ranges::equal(*chk_u7, u7_efi)) {
+        return std::unexpected("Round-trip verification mismatch on EFI/BOOT/BOOTX64.EFI");
+    }
+    if (!chk_orig || !std::ranges::equal(*chk_orig, *orig_boot)) {
+        return std::unexpected("Round-trip verification mismatch on EFI/BOOT/BOOTX64.ORIGINAL.EFI");
+    }
+    if (u7_ini.has_value()) {
+        auto chk_ini = verify_img->read_file("EFI/BOOT/UefiSeven.ini");
+        if (!chk_ini || !std::ranges::equal(*chk_ini, *u7_ini)) {
+            return std::unexpected("Round-trip verification mismatch on EFI/BOOT/UefiSeven.ini");
+        }
+    }
+
+    if (auto w = write_file_bytes(efisys_path, *patched_bytes); !w) {
+        return std::unexpected(w.error());
+    }
+
+    JsonValue rep = JsonValue::object();
+    rep.set("file", efisys_path.filename().string());
+    rep.set("size", static_cast<std::uint64_t>(patched_bytes->size()));
+    rep.set("sha256", sha256_hex(*patched_bytes));
+    rep.set("label", verify_img->label());
+    rep.set("free_bytes", static_cast<std::uint64_t>(verify_img->free_bytes()));
+    rep.set("original_bootx64_sha256", orig_info->sha256);
+    rep.set("original_bootx64_size", static_cast<std::uint64_t>(orig_info->size));
+    if (orig_info->bootmgr_guid_offset.has_value()) {
+        rep.set("original_guid_offset", static_cast<std::uint64_t>(*orig_info->bootmgr_guid_offset));
+    } else {
+        rep.set("original_guid_offset", nullptr);
+    }
+    return rep;
+}
+
+std::expected<JsonValue, std::string> verify_iso(const VerifyOptions& opts) {
+    std::error_code ec;
+    const auto iso_size = std::filesystem::file_size(opts.iso_path, ec);
+    if (ec) {
+        return std::unexpected("ISO not found: " + opts.iso_path.string());
+    }
+    auto iso_hash = sha256_file(opts.iso_path);
+    if (!iso_hash) {
+        return std::unexpected(iso_hash.error());
+    }
+
+    JsonValue report = JsonValue::object();
+    report.set("iso_path", opts.iso_path.string());
+    report.set("iso_size", static_cast<std::uint64_t>(iso_size));
+    report.set("iso_sha256", *iso_hash);
+
+    // 1. El Torito boot catalog & embedded FAT12 UEFI image
+    auto et = inspect_iso_eltorito(opts.iso_path);
+    if (!et) {
+        return std::unexpected(et.error());
+    }
+    if (!et->bios_lba.has_value() || et->bios_sectors_512 != 8) {
+        return std::unexpected("Missing or invalid El Torito BIOS (0x00) entry in " + opts.iso_path.string());
+    }
+    if (!et->uefi_lba.has_value() || !et->uefi_image.has_value()) {
+        return std::unexpected("Missing El Torito UEFI (0xEF) entry in " + opts.iso_path.string());
+    }
+
+    auto fat = Fat12Image::from_bytes(*et->uefi_image);
+    if (!fat) {
+        return std::unexpected(fat.error());
+    }
+    if (auto v = fat->validate(); !v) {
+        return std::unexpected(v.error());
+    }
+    auto fat_u7_raw = fat->read_file("EFI/BOOT/BOOTX64.EFI");
+    if (!fat_u7_raw) {
+        return std::unexpected(fat_u7_raw.error());
+    }
+    auto fat_orig_raw = fat->read_file("EFI/BOOT/BOOTX64.ORIGINAL.EFI");
+    if (!fat_orig_raw) {
+        return std::unexpected(fat_orig_raw.error());
+    }
+    auto fat_u7 = inspect_pe_efi(*fat_u7_raw);
+    auto fat_orig = inspect_pe_efi(*fat_orig_raw);
+    if (!fat_u7 || !fat_u7->is_uefi_x64_app()) {
+        return std::unexpected("Embedded efisys.bin BOOTX64.EFI is not a valid PE32+ x64 EFI app");
+    }
+    if (!fat_orig || !fat_orig->is_uefiseven_chainload_compatible()) {
+        return std::unexpected("Embedded efisys.bin BOOTX64.ORIGINAL.EFI failed CheckBootMgrGuid");
+    }
+
+    auto entries = fat->list_dir("EFI/BOOT");
+    if (!entries) {
+        return std::unexpected(entries.error());
+    }
+    std::vector<std::string> fat_files;
+    fat_files.reserve(entries->size());
+    for (const auto& e : *entries) {
+        fat_files.push_back(e.name);
+    }
+    std::ranges::sort(fat_files);
+    JsonValue::Array fat_files_json;
+    for (const auto& name : fat_files) {
+        fat_files_json.emplace_back(name);
+    }
+
+    JsonValue et_json = JsonValue::object();
+    et_json.set("catalog_lba", et->catalog_lba);
+    et_json.set("bios_lba", *et->bios_lba);
+    et_json.set("bios_sha256", et->bios_sha256.value_or(""));
+    et_json.set("uefi_lba", *et->uefi_lba);
+    et_json.set("uefi_efisys_sha256", et->uefi_sha256().value_or(""));
+    et_json.set("fat12_label", fat->label());
+    et_json.set("fat12_entries", JsonValue::array(std::move(fat_files_json)));
+    et_json.set("bootx64_efi_sha256", fat_u7->sha256);
+    et_json.set("bootx64_original_efi_sha256", fat_orig->sha256);
+    report.set("eltorito", std::move(et_json));
+
+    // 2. Optional extraction checks via 7z + wimlib
+    if (opts.expected_install_wim_sha256.has_value() && !opts.seven_zip.has_value()) {
+        return std::unexpected("--expect-install-wim-sha256 requires 7z / 7z.exe to extract sources/install.wim");
+    }
+    if (opts.seven_zip.has_value()) {
+        const auto& seven_zip = *opts.seven_zip;
+        TempDirGuard guard;
+        std::filesystem::path tmp_parent;
+        if (opts.work_dir.has_value()) {
+            tmp_parent = *opts.work_dir;
+        } else {
+            std::optional<std::filesystem::path> base_dir;
+            if (is_wsl() && tool_is_windows_exe(seven_zip)) {
+                base_dir = std::filesystem::path("/mnt/c/WorkUefiIntegratorTmp");
+                guard.prune_parent_if_named = true;
+            }
+            auto td = create_temp_dir("u7_verify_", base_dir);
+            if (!td) {
+                return std::unexpected(td.error());
+            }
+            tmp_parent = *td;
+            guard.path = tmp_parent;
+            guard.active = true;
+        }
+
+        const auto vdir = tmp_parent / "v_extract";
+        std::filesystem::create_directories(vdir, ec);
+
+        std::vector<std::string> cmd = {
+            seven_zip.string(),
+            "x",
+            "-y",
+            format_path_for(seven_zip, opts.iso_path),
+            "-o" + format_path_for(seven_zip, vdir),
+            "bootmgr.efi",
+            "efi/Boot/*",
+            "efi/microsoft/boot/efisys.bin",
+            "efi/microsoft/boot/efisys_noprompt.bin",
+            "sources/boot.wim",
+        };
+        if (opts.expected_install_wim_sha256.has_value()) {
+            cmd.emplace_back("sources/install.wim");
+        }
+        if (auto r = run_tool(cmd); !r) {
+            return std::unexpected(r.error());
+        }
+
+        {
+            const std::array<std::string_view, 1> p{"bootmgr.efi"};
+            if (auto bootmgr = find_case_insensitive(vdir, p); bootmgr.has_value()) {
+                auto bm_raw = read_file_bytes(*bootmgr);
+                if (!bm_raw) {
+                    return std::unexpected(bm_raw.error());
+                }
+                auto bm_info = inspect_pe_efi(*bm_raw);
+                if (!bm_info) {
+                    return std::unexpected(bm_info.error());
+                }
+                if (bm_info->subsystem != kImageSubsystemWindowsBootApplication) {
+                    return std::unexpected(std::format(
+                        "bootmgr.efi subsystem is {}, expected untouched {}",
+                        bm_info->subsystem, kImageSubsystemWindowsBootApplication));
+                }
+                report.set("bootmgr_efi_untouched_sha256", bm_info->sha256);
+            }
+        }
+
+        {
+            const std::array<std::string_view, 3> p_u7{"efi", "boot", "bootx64.efi"};
+            const std::array<std::string_view, 3> p_orig{"efi", "boot", "bootx64.original.efi"};
+            auto usb_u7 = find_case_insensitive(vdir, p_u7);
+            auto usb_orig = find_case_insensitive(vdir, p_orig);
+            if (!usb_u7.has_value() || !usb_orig.has_value()) {
+                return std::unexpected("Missing efi/Boot/bootx64.efi or bootx64.original.efi in ISO");
+            }
+            auto r_u7 = read_file_bytes(*usb_u7);
+            auto r_orig = read_file_bytes(*usb_orig);
+            if (!r_u7 || !r_orig) {
+                return std::unexpected(!r_u7 ? r_u7.error() : r_orig.error());
+            }
+            auto i_u7 = inspect_pe_efi(*r_u7);
+            auto i_orig = inspect_pe_efi(*r_orig);
+            if (!i_u7 || !i_orig || !i_u7->is_uefi_x64_app() || !i_orig->is_uefiseven_chainload_compatible()) {
+                return std::unexpected("ISO efi/Boot/* binaries failed PE/GUID validation");
+            }
+            JsonValue usb_json = JsonValue::object();
+            usb_json.set("bootx64_efi_sha256", i_u7->sha256);
+            usb_json.set("bootx64_original_efi_sha256", i_orig->sha256);
+            report.set("usb_efi_boot", std::move(usb_json));
+        }
+
+        if (opts.expected_install_wim_sha256.has_value()) {
+            const std::array<std::string_view, 2> p_inst{"sources", "install.wim"};
+            auto inst = find_case_insensitive(vdir, p_inst);
+            if (!inst.has_value()) {
+                return std::unexpected("sources/install.wim missing from output ISO");
+            }
+            auto actual_inst = sha256_file(*inst);
+            if (!actual_inst) {
+                return std::unexpected(actual_inst.error());
+            }
+            if (!iequals_ascii(*actual_inst, *opts.expected_install_wim_sha256)) {
+                return std::unexpected(std::format(
+                    "install.wim SHA-256 MISMATCH! expected={} actual={}",
+                    *opts.expected_install_wim_sha256, *actual_inst));
+            }
+            report.set("install_wim_verified_sha256", *actual_inst);
+        }
+
+        if (opts.wimlib.has_value()) {
+            const auto& wimlib = *opts.wimlib;
+            const std::array<std::string_view, 2> p_bw{"sources", "boot.wim"};
+            auto bw = find_case_insensitive(vdir, p_bw);
+            if (!bw.has_value()) {
+                return std::unexpected("sources/boot.wim missing from output ISO");
+            }
+            if (auto r = run_tool({wimlib.string(), "verify", format_path_for(wimlib, *bw)},
+                                  wimlib.parent_path());
+                !r) {
+                return std::unexpected(r.error());
+            }
+            auto d2 = run_tool(
+                {wimlib.string(), "dir", format_path_for(wimlib, *bw), "2", "--path=\\Windows\\System32"},
+                wimlib.parent_path());
+            if (!d2) {
+                return std::unexpected(d2.error());
+            }
+            const std::string lower_out = ascii_lower(d2->output);
+            const bool stage2_present =
+                lower_out.contains("winpeshl.ini") && lower_out.contains("uefisevensetup.vbs");
+            auto bw_hash = sha256_file(*bw);
+            if (!bw_hash) {
+                return std::unexpected(bw_hash.error());
+            }
+            JsonValue bw_json = JsonValue::object();
+            bw_json.set("verified", true);
+            bw_json.set("size", static_cast<std::uint64_t>(std::filesystem::file_size(*bw, ec)));
+            bw_json.set("sha256", *bw_hash);
+            bw_json.set("stage2_auto_esp_present", stage2_present);
+            report.set("boot_wim", std::move(bw_json));
+        }
+    }
+
+    return report;
+}
+
+std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts) {
+    std::error_code ec;
+    const auto input_iso = std::filesystem::weakly_canonical(opts.input_iso, ec);
+    if (!std::filesystem::is_regular_file(input_iso, ec)) {
+        return std::unexpected("Input ISO not found: " + opts.input_iso.string());
+    }
+    const auto output_iso = std::filesystem::weakly_canonical(opts.output_iso, ec);
+    if (input_iso == output_iso) {
+        return std::unexpected("--output must not overwrite --input ISO");
+    }
+    if (std::filesystem::exists(output_iso, ec) && !opts.overwrite) {
+        return std::unexpected("Output ISO already exists (use --overwrite): " + output_iso.string());
+    }
+
+    const std::array<std::string_view, 2> kSevenZipCands{"7z", "7z.exe"};
+    const std::array<std::string_view, 2> kOscdimgCands{"oscdimg.exe", "oscdimg"};
+    const std::array<std::string_view, 2> kWimlibCands{"wimlib-imagex.exe", "wimlib-imagex"};
+
+    auto seven_zip = find_tool(opts.seven_zip, kSevenZipCands);
+    if (!seven_zip) {
+        return std::unexpected(seven_zip.error());
+    }
+    const auto extra_oscdimg = default_adk_oscdimg_paths();
+    auto oscdimg = find_tool(opts.oscdimg, kOscdimgCands, extra_oscdimg);
+    if (!oscdimg) {
+        return std::unexpected(oscdimg.error());
+    }
+
+    std::optional<std::filesystem::path> wimlib;
+    if (opts.mode == IntegrationMode::Full || opts.wimlib.has_value()) {
+        auto wl = find_tool(opts.wimlib, kWimlibCands);
+        if (!wl) {
+            return std::unexpected(wl.error());
+        }
+        wimlib = std::move(*wl);
+    }
+
+    TempDirGuard work_guard;
+    std::filesystem::path work_root;
+    if (opts.work_dir.has_value()) {
+        work_root = std::filesystem::weakly_canonical(*opts.work_dir, ec);
+        std::filesystem::create_directories(work_root, ec);
+    } else {
+        std::optional<std::filesystem::path> base_dir;
+        if (is_wsl() && tool_is_windows_exe(*seven_zip)) {
+            base_dir = std::filesystem::path("/mnt/c/WorkUefiIntegratorTmp");
+            work_guard.prune_parent_if_named = true;
+        }
+        auto td = create_temp_dir("run_", base_dir);
+        if (!td) {
+            return std::unexpected(td.error());
+        }
+        work_root = *td;
+        work_guard.path = work_root;
+        work_guard.active = !opts.keep_work_dir;
+    }
+
+    auto payload = load_uefiseven_payload(
+        opts.uefiseven_zip, opts.uefiseven_efi, opts.ini_preset, opts.ini_file, *seven_zip, work_root);
+    if (!payload) {
+        return std::unexpected(payload.error());
+    }
+    const auto& [u7_efi, u7_ini] = *payload;
+    const std::optional<std::span<const std::uint8_t>> u7_ini_span =
+        u7_ini.has_value() ? std::optional<std::span<const std::uint8_t>>(*u7_ini) : std::nullopt;
+
+    const auto iso_dir = work_root / "iso";
+    std::filesystem::create_directories(iso_dir, ec);
+
+    std::cout << std::format("[1/5] Extracting ISO -> {}\n", iso_dir.string());
+    if (auto r = run_tool({
+            seven_zip->string(),
+            "x",
+            "-y",
+            format_path_for(*seven_zip, input_iso),
+            "-o" + format_path_for(*seven_zip, iso_dir),
+        });
+        !r) {
+        return std::unexpected(r.error());
+    }
+
+    // Record install.wim SHA-256 baseline to prove zero modification
+    const std::array<std::string_view, 2> p_inst{"sources", "install.wim"};
+    auto install_wim = find_case_insensitive(iso_dir, p_inst);
+    if (!install_wim.has_value()) {
+        return std::unexpected("sources/install.wim not found in extracted ISO");
+    }
+    auto install_wim_sha256 = sha256_file(*install_wim);
+    if (!install_wim_sha256) {
+        return std::unexpected(install_wim_sha256.error());
+    }
+    std::cout << std::format("      install.wim SHA-256 (untouched baseline): {}\n", *install_wim_sha256);
+
+    // Check bootmgr.efi is NOT touched and verify expected subsystem=16
+    const std::array<std::string_view, 1> p_bm{"bootmgr.efi"};
+    if (auto bootmgr = find_case_insensitive(iso_dir, p_bm); bootmgr.has_value()) {
+        if (auto bm_raw = read_file_bytes(*bootmgr); bm_raw) {
+            if (auto bm_info = inspect_pe_efi(*bm_raw); bm_info) {
+                if (bm_info->subsystem != kImageSubsystemWindowsBootApplication) {
+                    std::cout << std::format(
+                        "      WARNING: bootmgr.efi subsystem={} (left untouched)\n",
+                        bm_info->subsystem);
+                }
+            }
+        }
+    }
+
+    // Stage 1: Patch efisys.bin, efisys_noprompt.bin, and efi/Boot/bootx64.efi
+    std::cout << "[2/5] Patching Stage 1 UEFI bootloaders (pure-C++23 FAT12+LFN & efi/Boot)\n";
+    JsonValue::Array efisys_reports;
+    bool patched_efisys_bin = false;
+    for (std::string_view fn : {std::string_view("efisys.bin"), std::string_view("efisys_noprompt.bin")}) {
+        const std::array<std::string_view, 4> p_efisys{"efi", "microsoft", "boot", fn};
+        if (auto efisys = find_case_insensitive(iso_dir, p_efisys); efisys.has_value()) {
+            auto rep = patch_fat12_efisys(*efisys, u7_efi, u7_ini_span);
+            if (!rep) {
+                return std::unexpected(rep.error());
+            }
+            const std::string h = rep->find("sha256") ? rep->find("sha256")->as_string_or() : "";
+            const std::uint64_t fb = rep->find("free_bytes") ? rep->find("free_bytes")->as_u64_or() : 0;
+            std::cout << std::format("      Patched {}: sha256={}... free={}B\n", fn, h.substr(0, 16), fb);
+            if (iequals_ascii(fn, "efisys.bin")) {
+                patched_efisys_bin = true;
+            }
+            efisys_reports.push_back(std::move(*rep));
+        }
+    }
+    if (!patched_efisys_bin) {
+        return std::unexpected("efi/microsoft/boot/efisys.bin not found in ISO");
+    }
+
+    const std::array<std::string_view, 3> p_usb_boot{"efi", "boot", "bootx64.efi"};
+    auto usb_boot = find_case_insensitive(iso_dir, p_usb_boot);
+    if (!usb_boot.has_value()) {
+        return std::unexpected("efi/Boot/bootx64.efi not found in ISO");
+    }
+    auto usb_orig_bytes = read_file_bytes(*usb_boot);
+    if (!usb_orig_bytes) {
+        return std::unexpected(usb_orig_bytes.error());
+    }
+    auto usb_orig_info = inspect_pe_efi(*usb_orig_bytes);
+    if (!usb_orig_info || !usb_orig_info->is_uefiseven_chainload_compatible()) {
+        return std::unexpected("efi/Boot/bootx64.efi failed UefiSeven CheckBootMgrGuid");
+    }
+    const auto usb_orig_dst = usb_boot->parent_path() / "bootx64.original.efi";
+    std::filesystem::rename(*usb_boot, usb_orig_dst, ec);
+    if (ec) {
+        return std::unexpected("Failed renaming efi/Boot/bootx64.efi: " + ec.message());
+    }
+    if (auto w = write_file_bytes(*usb_boot, u7_efi); !w) {
+        return std::unexpected(w.error());
+    }
+    if (u7_ini.has_value()) {
+        if (auto w = write_file_bytes(usb_boot->parent_path() / "UefiSeven.ini", *u7_ini); !w) {
+            return std::unexpected(w.error());
+        }
+    }
+
+    if (!opts.no_recovery_folder) {
+        const auto rec_dir = iso_dir / "UefiSeven";
+        std::filesystem::create_directories(rec_dir, ec);
+        if (auto w = write_file_bytes(rec_dir / "bootx64.efi", u7_efi); !w) {
+            return std::unexpected(w.error());
+        }
+        if (u7_ini.has_value()) {
+            if (auto w = write_file_bytes(rec_dir / "UefiSeven.ini", *u7_ini); !w) {
+                return std::unexpected(w.error());
+            }
+        }
+        if (auto w = write_file_bytes(rec_dir / "README_UefiSeven.txt", assets::kReadmeUefiSevenTxt); !w) {
+            return std::unexpected(w.error());
+        }
+    }
+
+    // Stage 2: Optional automatic ESP patcher inside boot.wim Index 2
+    if (opts.mode == IntegrationMode::Full) {
+        std::cout << "[3/5] Injecting Stage 2 pre-reboot ESP auto-patcher into boot.wim Index 2\n";
+        const std::array<std::string_view, 2> p_bw{"sources", "boot.wim"};
+        auto boot_wim = find_case_insensitive(iso_dir, p_bw);
+        if (!boot_wim.has_value()) {
+            return std::unexpected("sources/boot.wim not found in ISO");
+        }
+
+        const auto s2_dir = work_root / "stage2";
+        const auto s2_u7 = s2_dir / "UefiSeven";
+        std::filesystem::create_directories(s2_u7, ec);
+
+        auto winpeshl_norm = normalize_crlf_ascii(assets::kWinpeshlIni, "winpeshl.ini");
+        if (!winpeshl_norm) {
+            return std::unexpected(winpeshl_norm.error());
+        }
+        auto vbs_norm = normalize_crlf_ascii(assets::kUefiSevenSetupVbs, "UefiSevenSetup.vbs");
+        if (!vbs_norm) {
+            return std::unexpected(vbs_norm.error());
+        }
+
+        if (auto w = write_file_bytes(s2_dir / "winpeshl.ini", *winpeshl_norm); !w) {
+            return std::unexpected(w.error());
+        }
+        if (auto w = write_file_bytes(s2_dir / "UefiSevenSetup.vbs", *vbs_norm); !w) {
+            return std::unexpected(w.error());
+        }
+        if (auto w = write_file_bytes(s2_u7 / "bootx64.efi", u7_efi); !w) {
+            return std::unexpected(w.error());
+        }
+        if (u7_ini.has_value()) {
+            if (auto w = write_file_bytes(s2_u7 / "UefiSeven.ini", *u7_ini); !w) {
+                return std::unexpected(w.error());
+            }
+        }
+
+        const std::string wim_cmds = std::format(
+            "add '{}' '\\Windows\\System32\\winpeshl.ini'\n"
+            "add '{}' '\\Windows\\System32\\UefiSevenSetup.vbs'\n"
+            "add '{}' '\\Windows\\System32\\UefiSeven'\n",
+            format_path_for(*wimlib, s2_dir / "winpeshl.ini"),
+            format_path_for(*wimlib, s2_dir / "UefiSevenSetup.vbs"),
+            format_path_for(*wimlib, s2_u7));
+
+        if (auto r = run_tool(
+                {wimlib->string(), "update", format_path_for(*wimlib, *boot_wim), "2"},
+                wimlib->parent_path(), wim_cmds);
+            !r) {
+            return std::unexpected(r.error());
+        }
+        if (auto r = run_tool(
+                {wimlib->string(), "optimize", format_path_for(*wimlib, *boot_wim), "--check"},
+                wimlib->parent_path());
+            !r) {
+            return std::unexpected(r.error());
+        }
+        if (auto r = run_tool(
+                {wimlib->string(), "verify", format_path_for(*wimlib, *boot_wim)},
+                wimlib->parent_path());
+            !r) {
+            return std::unexpected(r.error());
+        }
+    } else {
+        std::cout << "[3/5] Stage 1 only mode: leaving sources/boot.wim 100% untouched\n";
+    }
+
+    // Step 4: Rebuild dual-boot UDF 1.02 ISO with oscdimg
+    std::cout << std::format("[4/5] Rebuilding dual-boot UDF 1.02 ISO -> {}\n", output_iso.string());
+    const std::array<std::string_view, 2> p_etfs{"boot", "etfsboot.com"};
+    const std::array<std::string_view, 4> p_efi_final{"efi", "microsoft", "boot", "efisys.bin"};
+    auto etfsboot = find_case_insensitive(iso_dir, p_etfs);
+    auto efisys_final = find_case_insensitive(iso_dir, p_efi_final);
+    if (!etfsboot.has_value() || !efisys_final.has_value()) {
+        return std::unexpected("Missing boot/etfsboot.com or efi/microsoft/boot/efisys.bin");
+    }
+    if (output_iso.has_parent_path()) {
+        std::filesystem::create_directories(output_iso.parent_path(), ec);
+    }
+
+    const std::string bootdata = std::format(
+        "-bootdata:2#p0,e,b{}#pEF,e,b{}",
+        format_path_for(*oscdimg, *etfsboot),
+        format_path_for(*oscdimg, *efisys_final));
+
+    if (auto r = run_tool({
+            oscdimg->string(),
+            "-m",
+            "-o",
+            "-h",
+            "-u2",
+            "-udfver102",
+            "-l" + opts.volume_label,
+            bootdata,
+            format_path_for(*oscdimg, iso_dir),
+            format_path_for(*oscdimg, output_iso),
+        });
+        !r) {
+        return std::unexpected(r.error());
+    }
+
+    // Step 5: Independent verification on the final ISO
+    std::cout << "[5/5] Running independent post-build verification on final ISO\n";
+    auto vrep = verify_iso(VerifyOptions{
+        .iso_path = output_iso,
+        .expected_install_wim_sha256 = *install_wim_sha256,
+        .seven_zip = *seven_zip,
+        .wimlib = wimlib,
+        .work_dir = work_root / "verify",
+    });
+    if (!vrep) {
+        return std::unexpected(vrep.error());
+    }
+
+    JsonValue manifest = JsonValue::object();
+    manifest.set("tool", "uefiseven-iso-integrator");
+    manifest.set("version", kVersion);
+    manifest.set("mode", mode_to_string(opts.mode));
+    manifest.set("ini_preset", opts.ini_file.has_value() ? "custom" : preset_to_string(opts.ini_preset));
+    manifest.set("volume_label", opts.volume_label);
+    manifest.set("input_iso", input_iso.string());
+    manifest.set("uefiseven_efi_sha256", sha256_hex(u7_efi));
+    if (u7_ini.has_value()) {
+        manifest.set("uefiseven_ini_sha256", sha256_hex(*u7_ini));
+    } else {
+        manifest.set("uefiseven_ini_sha256", nullptr);
+    }
+    manifest.set("stage1_efisys", JsonValue::array(std::move(efisys_reports)));
+    const std::uint64_t final_size = vrep->find("iso_size") ? vrep->find("iso_size")->as_u64_or() : 0;
+    const std::string final_hash = vrep->find("iso_sha256") ? vrep->find("iso_sha256")->as_string_or() : "";
+    manifest.set("verification", std::move(*vrep));
+
+    if (opts.manifest_path.has_value()) {
+        const auto mpath = std::filesystem::weakly_canonical(*opts.manifest_path, ec);
+        if (mpath.has_parent_path()) {
+            std::filesystem::create_directories(mpath.parent_path(), ec);
+        }
+        const std::string txt = manifest.dump(2) + "\n";
+        const std::span<const std::uint8_t> sp(
+            reinterpret_cast<const std::uint8_t*>(txt.data()), txt.size());
+        if (auto w = write_file_bytes(mpath, sp); !w) {
+            return std::unexpected(w.error());
+        }
+        std::cout << std::format("      Manifest written -> {}\n", mpath.string());
+    }
+
+    std::cout << std::format(
+        "DONE: {} ({} bytes, SHA-256: {})\n", output_iso.string(), final_size, final_hash);
+    return manifest;
+}
+
+} // namespace uefiseven_iso

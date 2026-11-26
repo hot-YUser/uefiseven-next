@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (MSVC C++23, static CRT)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test (CTest + live cscript VBS selftest)
+        run: ctest --test-dir build -C Release --output-on-failure -V
+
+      - name: Verify CLI entrypoint
+        run: |
+          .\build\Release\uefiseven-iso.exe --version
+          .\build\Release\uefiseven-iso.exe --help
+
+      - name: Upload Windows static binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: uefiseven-iso-windows-x64
+          path: build/Release/uefiseven-iso.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        compiler: [ g++, clang++ ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (${{ matrix.compiler }} C++23)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Test (CTest)
+        run: ctest --test-dir build --output-on-failure -V
+
+      - name: Verify CLI entrypoint
+        run: |
+          ./build/uefiseven-iso --version
+          ./build/uefiseven-iso --help

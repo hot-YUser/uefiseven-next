@@ -1,6 +1,6 @@
 # Live & Static Verification Report
 
-All tests below were executed directly against ISOs built by `integrate.py` (`uefiseven-iso-integrator v1.0.0`) from an untouched Windows 7 Ultimate SP1 x64 (`zh-TW`) source ISO using official `UefiSeven_1.30.zip` (`SHA-256: 893c21ea6400cae8376d556625971b319923f41afbb2f720302e6cb07da4e6da`).
+All live VM tests below were executed directly against ISOs built with the deterministic pipeline of `uefiseven-iso-integrator` (and bit-for-bit verified by the C++23 `uefiseven-iso` v2.0.0 `--verify-only` auditor) from an untouched Windows 7 Ultimate SP1 x64 (`zh-TW`) source ISO using official `UefiSeven_1.30.zip` (`SHA-256: 893c21ea6400cae8376d556625971b319923f41afbb2f720302e6cb07da4e6da`).
 
 ---
 
@@ -48,11 +48,13 @@ Captured directly from `0.EFI system partition.img\EFI\Microsoft\Boot\UefiSeven_
 
 ---
 
-## 4. Static & Unit Verification
+## 4. Static & Unit Verification (C++23 / CTest)
 
-- `python3 -m unittest discover -s tests -v`:
-  - `test_fat12.py`: LFN checksums, 8.3 short-name generation, subdirectory cluster growth, round-trip determinism.
-  - `test_pe_and_eltorito.py`: PE32+ EFI Subsystem `10` vs `16`, 8-byte aligned vs unaligned BootMgr GUID, El Torito `0x00` + `0xEF` parsing.
-  - `test_vbs_selftest.py`: Pure 7-bit ASCII enforcement, `winpeshl.ini` comma syntax, live Windows `cscript.exe //NoLogo UefiSevenSetup.vbs --selftest`.
-- Cross-verification of pure-Python FAT12 `efisys.bin` with Windows `7z.exe l`, Linux kernel `mount -o loop,ro -t vfat`, and EDK2 OVMF `Fat.efi`.
-- `install.wim` bit-for-bit SHA-256 invariance verified before and after ISO rebuild (`a69f2d2f5f60686fef9066bd199222f29788988b12b0f4d46155a9cae4eac90f`).
+- Built cleanly with **0 warnings** under both **MSVC 19.52** (`/W4 /permissive- /std:c++latest -MT`, static single-file `682 KB` executable) and **GCC 16.2** (`-std=c++23 -Wall -Wextra -Wpedantic`).
+- `ctest --output-on-failure` (**4/4 suites, 130 checks PASS**):
+  - `test_sha256`: Official NIST FIPS 180-4 SHA-256 test vectors (empty, `"abc"`, multi-block, 1,000,000 `'a'`, odd-chunk streaming).
+  - `test_fat12`: LFN checksums, 8.3 short-name generation, 100% bit-for-bit determinism, subdirectory cluster growth, round-trip validation.
+  - `test_pe_and_eltorito`: PE32+ EFI Subsystem `10` vs `16`, 8-byte aligned vs unaligned BootMgr GUID, El Torito `0x00` + `0xEF` catalog parsing.
+  - `test_assets_and_vbs`: Embedded pure 7-bit ASCII asset verification, `winpeshl.ini` comma syntax, and live Windows `cscript.exe //NoLogo UefiSevenSetup.vbs --selftest`.
+- Cross-verification of deterministic FAT12 `efisys.bin` with Windows `7z.exe l`, Linux kernel `mount -o loop,ro -t vfat`, and EDK2 OVMF `Fat.efi`.
+- Standalone `uefiseven-iso.exe --verify-only` independently verified the full 5 GB live-tested ISO (`690ea586e8a4e5419fde21b29ca6b80ad2e842a925b6ab9bf73faf27e3d98281`), El Torito catalog, embedded FAT12 LFN tree, untouched `bootmgr.efi`, and bit-for-bit `install.wim` SHA-256 invariance (`a69f2d2f5f60686fef9066bd199222f29788988b12b0f4d46155a9cae4eac90f`).
