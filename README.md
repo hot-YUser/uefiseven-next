@@ -1,5 +1,9 @@
 # uefiseven-iso-integrator
 
+[![CI](https://github.com/hot-YUser/uefiseven-iso-integrator/actions/workflows/ci.yml/badge.svg)](https://github.com/hot-YUser/uefiseven-iso-integrator/actions/workflows/ci.yml)
+![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+
 Deterministically integrate [**UefiSeven**](https://github.com/manatails/uefiseven) into any Windows 7 x64 ISO so it boots and installs cleanly on **UEFI Class 3 (no CSM)** hardware while preserving **100% Legacy BIOS**, **UEFI + CSM**, and **bit-for-bit untouched `sources\install.wim`** integrity.
 
 Written in **modern C++23** with **zero third-party library dependencies**, compiling into a single static standalone executable (~680 KB on Windows MSVC `/MT`) with all WinPE and recovery assets embedded at build time.

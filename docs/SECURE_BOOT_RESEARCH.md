@@ -95,7 +95,7 @@ UEFI 韌體規範將平台分為兩類關鍵差異：
 
 由於 `KB5017361` 以及所有後續 ESU 更新**從未修改 `vga.sys`、`vgapnp.sys`、`bootvid.dll`**，在 UEFI Class 3 主機板上，即使 `bootmgfw.efi` 成功通過 Secure Boot 驗證並載入 `winload.efi` 與 `ntoskrnl.exe`，系統仍會在「正在啟動 Windows（四葉草 Logo）」階段因 `vga.sys` 呼叫無效的 `INT 10h` 而**永久卡死**。
 
-因此，在純 UEFI Class 3 硬體上，若要通用且免修改 `install.wim` 內部驅動，仍必須仰賴 **UefiSeven**（在 `bootmgfw.efi` 執行前於 `0xC0000` 注入 FakeVESA `INT 10h` 模擬層）。
+因此，在純 UEFI Class 3 硬體上，若希望不針對特定顯卡逐一注入驅動、也不破壞 `sources\install.wim` 的原版完整性，通用解法仍是將 **UefiSeven**（於 `bootmgfw.efi` 執行前在 `0xC0000` 注入 FakeVESA `INT 10h` 模擬層）同時整合至安裝媒體的 Stage 1 UEFI 開機鏈（`efisys.bin` / `\efi\Boot\`）與 `sources\boot.wim` Index 2 的安裝後自動 ESP 修補流程（正如本專案所實作的 `--mode full`）。
 
 ---
 
