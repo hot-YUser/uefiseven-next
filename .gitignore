@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+*.iso
+*.wim
+*.bin
+*.qcow2
+*.fd
+*.zip
+*.efi
+build/
+dist/
+*.egg-info/
+work/
+manifest*.json
