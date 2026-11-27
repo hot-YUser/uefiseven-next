@@ -836,7 +836,7 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
         }
 
         // Freeze timestamps on all staged files & empty target directory before WIM injection.
-        // Inject one item per `wimlib-imagex update --threads=1` call in canonical order so
+        // Inject one item per `wimlib-imagex update` call in canonical order so
         // wimlib's sequential-read disk-offset sorter cannot reorder blobs across NTFS runs.
         std::vector<std::pair<std::filesystem::path, std::string>> wim_items = {
             {s2_dir / "winpeshl.ini", "\\Windows\\System32\\winpeshl.ini"},
@@ -856,7 +856,7 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
                 format_path_for(*wimlib, src_path),
                 dst_wim_path);
             if (auto r = run_tool(
-                    {wimlib->string(), "update", format_path_for(*wimlib, *boot_wim), "2", "--threads=1"},
+                    {wimlib->string(), "update", format_path_for(*wimlib, *boot_wim), "2"},
                     wimlib->parent_path(), cmd_line);
                 !r) {
                 return std::unexpected(r.error());
@@ -878,7 +878,7 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
             return std::unexpected(r.error());
         }
         if (auto r = run_tool(
-                {wimlib->string(), "optimize", format_path_for(*wimlib, *boot_wim), "--check", "--threads=1"},
+                {wimlib->string(), "optimize", format_path_for(*wimlib, *boot_wim), "--check"},
                 wimlib->parent_path());
             !r) {
             return std::unexpected(r.error());
