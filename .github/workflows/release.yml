@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v2.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (MSVC C++23, static CRT)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Test (CTest + live cscript VBS selftest)
+        run: ctest --test-dir build -C Release --output-on-failure -V
+
+      - name: Package Windows x64 Release ZIP
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $pkg = "uefiseven-iso-$tag-windows-x64"
+          New-Item -ItemType Directory -Path "dist\$pkg" -Force | Out-Null
+          Copy-Item "build\Release\uefiseven-iso.exe" "dist\$pkg\"
+          Copy-Item "scripts\Drag_ISO_Here.cmd" "dist\$pkg\"
+          Copy-Item "LICENSE" "dist\$pkg\"
+          Copy-Item "README.md" "dist\$pkg\"
+          Compress-Archive -Path "dist\$pkg\*" -DestinationPath "dist\$pkg.zip" -Force
+
+      - name: Upload Windows asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/*.zip
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (GCC C++23)
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build -j
+
+      - name: Test (CTest)
+        run: ctest --test-dir build --output-on-failure -V
+
+      - name: Package Linux x64 Release tarball
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          PKG="uefiseven-iso-${TAG}-linux-x64"
+          mkdir -p "dist/${PKG}"
+          cp build/uefiseven-iso LICENSE README.md "dist/${PKG}/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+
+      - name: Upload Linux asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x64
+          path: dist/*.tar.gz
+
+  publish:
+    needs: [ build-windows, build-linux ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum *.zip *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          gh release create "${TAG}" release-assets/* \
+            --title "uefiseven-iso-integrator ${TAG}" \
+            --generate-notes

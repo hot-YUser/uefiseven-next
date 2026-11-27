@@ -30,6 +30,19 @@ Written in **modern C++23** with **zero third-party library dependencies**, comp
 
 ---
 
+## One-Click Usage (Windows Release — Zero Install) / 一鍵傻瓜式使用（推薦）
+
+1. Download `uefiseven-iso-<version>-windows-x64.zip` from [**GitHub Releases**](https://github.com/hot-YUser/uefiseven-iso-integrator/releases) and extract it anywhere.
+2. **Drag and drop** any Windows 7 x64 `.iso` onto **`Drag_ISO_Here.cmd`** (or simply double-click `Drag_ISO_Here.cmd` to browse for your ISO).
+3. On first run, `Drag_ISO_Here.cmd` automatically fetches and **SHA-256 verifies** all required official tools directly from their upstream vendor CDNs into a local `tools\` cache — **zero manual installs and zero admin rights required**:
+   - `UefiSeven 1.30` (`github.com/manatails/uefiseven`)
+   - `wimlib 1.14.5` (`wimlib.net`)
+   - Portable `7-Zip 23.01` (`7-zip.org`, reused if already installed)
+   - Microsoft ADK `oscdimg.exe` (`download.microsoft.com`, 76 KB CAB, reused if ADK is already installed)
+4. Outputs `<OriginalName>_UefiSeven.iso` and `<OriginalName>_UefiSeven.manifest.json` next to your source ISO, verified end-to-end.
+
+---
+
 ## Build from Source / 從原始碼建置
 
 ### Build Requirements
