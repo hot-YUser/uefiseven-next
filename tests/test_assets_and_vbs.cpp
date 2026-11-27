@@ -93,9 +93,42 @@ void test_vbs_selftest_via_cscript() {
 
 } // namespace
 
+void test_utc_timestamp_and_filetime() {
+    auto ts = parse_utc_timestamp("2021-10-04T00:00:00Z");
+    REQUIRE(ts.has_value());
+    CHECK(ts->to_windows_filetime() == 0x01D7B8B2C6388000ULL);
+    CHECK(ts->filetime_high() == 0x01D7B8B2U);
+    CHECK(ts->filetime_low() == 0xC6388000U);
+    CHECK(ts->to_iso8601_utc() == "2021-10-04T00:00:00Z");
+    CHECK(ts->to_oscdimg_flag() == "-t10/04/2021,00:00:00");
+    const auto dos = ts->to_dos_datetime();
+    CHECK(dos.date == kDefaultDosDate);
+    CHECK(dos.time == kDefaultDosTime);
+
+    auto short_ts = parse_utc_timestamp("2026-11-27");
+    REQUIRE(short_ts.has_value());
+    CHECK(short_ts->to_iso8601_utc() == "2026-11-27T00:00:00Z");
+    CHECK(short_ts->to_oscdimg_flag() == "-t11/27/2026,00:00:00");
+
+    CHECK(!parse_utc_timestamp("2021-02-29").has_value());
+    CHECK(!parse_utc_timestamp("1979-12-31").has_value());
+    CHECK(!parse_utc_timestamp("not-a-date").has_value());
+
+    auto td = create_temp_dir("u7_ts_test_");
+    REQUIRE(td.has_value());
+    const auto f = *td / "probe.txt";
+    const std::string body = "test";
+    CHECK(write_file_bytes(f, {reinterpret_cast<const std::uint8_t*>(body.data()), body.size()}).has_value());
+    CHECK(set_path_timestamps_utc(f, ts->to_windows_filetime()).has_value());
+    CHECK(set_path_timestamps_utc(*td, ts->to_windows_filetime()).has_value());
+    std::error_code ec;
+    std::filesystem::remove_all(*td, ec);
+}
+
 int main() {
     test_embedded_assets_pure_7bit_ascii();
     test_winpeshl_ini_comma_syntax();
+    test_utc_timestamp_and_filetime();
     test_vbs_selftest_via_cscript();
     return uefiseven_test::finish("test_assets_and_vbs");
 }

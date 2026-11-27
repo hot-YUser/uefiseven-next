@@ -19,6 +19,7 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -547,6 +548,48 @@ std::expected<std::filesystem::path, std::string> create_temp_dir(
         }
     }
     return std::unexpected("Unable to allocate unique temporary directory under: " + parent.string());
+}
+
+std::expected<void, std::string> set_path_timestamps_utc(
+    const std::filesystem::path& path, std::uint64_t windows_filetime_utc) {
+#ifdef _WIN32
+    HANDLE h = CreateFileW(
+        path.c_str(),
+        FILE_WRITE_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return std::unexpected(std::format(
+            "CreateFileW failed setting timestamps on {} (err={})",
+            path.string(), GetLastError()));
+    }
+    FILETIME ft{};
+    ft.dwLowDateTime = static_cast<DWORD>(windows_filetime_utc & 0xFFFFFFFFULL);
+    ft.dwHighDateTime = static_cast<DWORD>((windows_filetime_utc >> 32U) & 0xFFFFFFFFULL);
+    const BOOL ok = SetFileTime(h, &ft, &ft, &ft);
+    const DWORD err = ok ? 0 : GetLastError();
+    CloseHandle(h);
+    if (!ok) {
+        return std::unexpected(std::format(
+            "SetFileTime failed on {} (err={})", path.string(), err));
+    }
+    return {};
+#else
+    constexpr std::uint64_t kEpochDiff100ns = 11644473600ULL * 10000000ULL;
+    const std::uint64_t unix_100ns =
+        (windows_filetime_utc >= kEpochDiff100ns) ? (windows_filetime_utc - kEpochDiff100ns) : 0ULL;
+    struct timespec ts[2]{};
+    ts[0].tv_sec = static_cast<time_t>(unix_100ns / 10000000ULL);
+    ts[0].tv_nsec = static_cast<long>((unix_100ns % 10000000ULL) * 100ULL);
+    ts[1] = ts[0];
+    if (::utimensat(AT_FDCWD, path.c_str(), ts, 0) != 0) {
+        return std::unexpected("utimensat failed on: " + path.string());
+    }
+    return {};
+#endif
 }
 
 } // namespace uefiseven_iso

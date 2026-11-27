@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(uefiseven-iso-integrator
-    VERSION 2.0.0
+    VERSION 2.0.1
     DESCRIPTION "Deterministic, verifiable C++23 UefiSeven ISO integration toolkit for Windows 7 x64 UEFI Class 3 systems"
     LANGUAGES CXX
 )

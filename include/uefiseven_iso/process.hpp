@@ -38,4 +38,8 @@ struct ProcessResult {
 [[nodiscard]] std::expected<std::filesystem::path, std::string> create_temp_dir(
     std::string_view prefix, const std::optional<std::filesystem::path>& base_dir = std::nullopt);
 
+/// Set CreationTime, LastAccessTime, and LastWriteTime (UTC) on a file or directory.
+[[nodiscard]] std::expected<void, std::string> set_path_timestamps_utc(
+    const std::filesystem::path& path, std::uint64_t windows_filetime_utc);
+
 } // namespace uefiseven_iso

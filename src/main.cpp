@@ -41,6 +41,7 @@ void print_help() {
         << "      --ini-preset <preset>         'unattended' (default), 'upstream', or 'none'\n"
         << "      --ini-file <INI>              Path to custom UefiSeven.ini (overrides --ini-preset)\n"
         << "      --label <LABEL>               UDF volume label (default: Win_7_Ultimate_x64)\n"
+        << "      --timestamp <UTC>             Deterministic UTC timestamp (default: 2021-10-04T00:00:00Z)\n"
         << "      --no-recovery-folder          Do not add \\UefiSeven\\ helper folder to ISO root\n"
         << "      --manifest <JSON>             Write JSON build & verification manifest\n"
         << "      --verify-only <ISO>           Audit an existing integrated ISO without building\n"
@@ -180,6 +181,15 @@ int main(int argc, char** argv) {
             auto v = require_value(i, a);
             if (!v) return 2;
             opts.volume_label = std::move(*v);
+        } else if (a == "--timestamp") {
+            auto v = require_value(i, a);
+            if (!v) return 2;
+            auto ts = uefiseven_iso::parse_utc_timestamp(*v);
+            if (!ts) {
+                std::cerr << std::format("Error: {}\n", ts.error());
+                return 2;
+            }
+            opts.timestamp_utc = *ts;
         } else if (a == "--no-recovery-folder") {
             opts.no_recovery_folder = true;
         } else if (a == "--manifest") {

@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <chrono>
 #include <format>
 #include <iostream>
 
@@ -158,6 +160,92 @@ std::string preset_to_string(IniPreset p) noexcept {
 
 } // namespace
 
+std::uint64_t UtcTimestamp::to_windows_filetime() const noexcept {
+    const auto ymd = std::chrono::year{year} /
+                     std::chrono::month{static_cast<unsigned>(month)} /
+                     std::chrono::day{static_cast<unsigned>(day)};
+    const auto tp = std::chrono::sys_days{ymd} +
+                    std::chrono::hours{hour} +
+                    std::chrono::minutes{minute} +
+                    std::chrono::seconds{second};
+    const auto unix_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                              tp.time_since_epoch())
+                              .count();
+    constexpr std::uint64_t kWindowsToUnixEpochSec = 11644473600ULL;
+    return (static_cast<std::uint64_t>(unix_sec) + kWindowsToUnixEpochSec) * 10000000ULL;
+}
+
+std::string UtcTimestamp::to_iso8601_utc() const {
+    return std::format(
+        "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}Z",
+        year, month, day, hour, minute, second);
+}
+
+std::string UtcTimestamp::to_oscdimg_flag() const {
+    return std::format(
+        "-t{:02d}/{:02d}/{:04d},{:02d}:{:02d}:{:02d}",
+        month, day, year, hour, minute, second);
+}
+
+std::expected<UtcTimestamp, std::string> parse_utc_timestamp(std::string_view text) {
+    auto parse_int = [](std::string_view sv, int& out) -> bool {
+        if (sv.empty()) {
+            return false;
+        }
+        int val = 0;
+        const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
+        if (ec != std::errc{} || ptr != sv.data() + sv.size()) {
+            return false;
+        }
+        out = val;
+        return true;
+    };
+
+    UtcTimestamp ts{};
+    const bool date_only = (text.size() == 10);
+    const bool date_time =
+        (text.size() == 19) || (text.size() == 20 && (text[19] == 'Z' || text[19] == 'z'));
+    if (!date_only && !date_time) {
+        return std::unexpected(std::format(
+            "Invalid --timestamp '{}' (expected YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ)", text));
+    }
+    if (text[4] != '-' || text[7] != '-') {
+        return std::unexpected(std::format("Invalid --timestamp date separators: '{}'", text));
+    }
+    if (!parse_int(text.substr(0, 4), ts.year) ||
+        !parse_int(text.substr(5, 2), ts.month) ||
+        !parse_int(text.substr(8, 2), ts.day)) {
+        return std::unexpected(std::format("Invalid --timestamp date digits: '{}'", text));
+    }
+    if (date_time) {
+        if ((text[10] != 'T' && text[10] != 't' && text[10] != ' ') ||
+            text[13] != ':' || text[16] != ':') {
+            return std::unexpected(std::format("Invalid --timestamp time separators: '{}'", text));
+        }
+        if (!parse_int(text.substr(11, 2), ts.hour) ||
+            !parse_int(text.substr(14, 2), ts.minute) ||
+            !parse_int(text.substr(17, 2), ts.second)) {
+            return std::unexpected(std::format("Invalid --timestamp time digits: '{}'", text));
+        }
+    }
+
+    if (ts.year < 1980 || ts.year > 2099 ||
+        ts.month < 1 || ts.month > 12 ||
+        ts.day < 1 || ts.day > 31 ||
+        ts.hour < 0 || ts.hour > 23 ||
+        ts.minute < 0 || ts.minute > 59 ||
+        ts.second < 0 || ts.second > 59) {
+        return std::unexpected(std::format("Out-of-range --timestamp: '{}'", text));
+    }
+    const auto ymd = std::chrono::year{ts.year} /
+                     std::chrono::month{static_cast<unsigned>(ts.month)} /
+                     std::chrono::day{static_cast<unsigned>(ts.day)};
+    if (!ymd.ok()) {
+        return std::unexpected(std::format("Invalid calendar date in --timestamp: '{}'", text));
+    }
+    return ts;
+}
+
 std::expected<std::vector<std::uint8_t>, std::string> normalize_crlf_ascii(
     std::span<const std::uint8_t> data, std::string_view name) {
     for (std::uint8_t b : data) {
@@ -211,7 +299,8 @@ std::optional<std::filesystem::path> find_case_insensitive(
 std::expected<JsonValue, std::string> patch_fat12_efisys(
     const std::filesystem::path& efisys_path,
     std::span<const std::uint8_t> u7_efi,
-    std::optional<std::span<const std::uint8_t>> u7_ini) {
+    std::optional<std::span<const std::uint8_t>> u7_ini,
+    std::optional<DosDateTime> mtime) {
     auto raw = read_file_bytes(efisys_path);
     if (!raw) {
         return std::unexpected(raw.error());
@@ -239,11 +328,11 @@ std::expected<JsonValue, std::string> patch_fat12_efisys(
     if (auto r = img->rename_file("EFI/BOOT", "BOOTX64.EFI", "BOOTX64.ORIGINAL.EFI"); !r) {
         return std::unexpected(r.error());
     }
-    if (auto r = img->write_file("EFI/BOOT/BOOTX64.EFI", u7_efi); !r) {
+    if (auto r = img->write_file("EFI/BOOT/BOOTX64.EFI", u7_efi, mtime); !r) {
         return std::unexpected(r.error());
     }
     if (u7_ini.has_value()) {
-        if (auto r = img->write_file("EFI/BOOT/UefiSeven.ini", *u7_ini); !r) {
+        if (auto r = img->write_file("EFI/BOOT/UefiSeven.ini", *u7_ini, mtime); !r) {
             return std::unexpected(r.error());
         }
     }
@@ -632,13 +721,17 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
     }
 
     // Stage 1: Patch efisys.bin, efisys_noprompt.bin, and efi/Boot/bootx64.efi
-    std::cout << "[2/5] Patching Stage 1 UEFI bootloaders (pure-C++23 FAT12+LFN & efi/Boot)\n";
+    const DosDateTime fixed_dos_dt = opts.timestamp_utc.to_dos_datetime();
+    const std::uint64_t fixed_ft = opts.timestamp_utc.to_windows_filetime();
+    std::cout << std::format(
+        "[2/5] Patching Stage 1 UEFI bootloaders (pure-C++23 FAT12+LFN & efi/Boot, ts={})\n",
+        opts.timestamp_utc.to_iso8601_utc());
     JsonValue::Array efisys_reports;
     bool patched_efisys_bin = false;
     for (std::string_view fn : {std::string_view("efisys.bin"), std::string_view("efisys_noprompt.bin")}) {
         const std::array<std::string_view, 4> p_efisys{"efi", "microsoft", "boot", fn};
         if (auto efisys = find_case_insensitive(iso_dir, p_efisys); efisys.has_value()) {
-            auto rep = patch_fat12_efisys(*efisys, u7_efi, u7_ini_span);
+            auto rep = patch_fat12_efisys(*efisys, u7_efi, u7_ini_span, fixed_dos_dt);
             if (!rep) {
                 return std::unexpected(rep.error());
             }
@@ -714,7 +807,9 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
 
         const auto s2_dir = work_root / "stage2";
         const auto s2_u7 = s2_dir / "UefiSeven";
+        const auto s2_u7_empty = s2_dir / "UefiSeven_dir";
         std::filesystem::create_directories(s2_u7, ec);
+        std::filesystem::create_directories(s2_u7_empty, ec);
 
         auto winpeshl_norm = normalize_crlf_ascii(assets::kWinpeshlIni, "winpeshl.ini");
         if (!winpeshl_norm) {
@@ -740,22 +835,50 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
             }
         }
 
-        const std::string wim_cmds = std::format(
-            "add '{}' '\\Windows\\System32\\winpeshl.ini'\n"
-            "add '{}' '\\Windows\\System32\\UefiSevenSetup.vbs'\n"
-            "add '{}' '\\Windows\\System32\\UefiSeven'\n",
-            format_path_for(*wimlib, s2_dir / "winpeshl.ini"),
-            format_path_for(*wimlib, s2_dir / "UefiSevenSetup.vbs"),
-            format_path_for(*wimlib, s2_u7));
-
+        // Freeze timestamps on all staged files & empty target directory before WIM injection.
+        // Inject one item per `wimlib-imagex update --threads=1` call in canonical order so
+        // wimlib's sequential-read disk-offset sorter cannot reorder blobs across NTFS runs.
+        std::vector<std::pair<std::filesystem::path, std::string>> wim_items = {
+            {s2_dir / "winpeshl.ini", "\\Windows\\System32\\winpeshl.ini"},
+            {s2_dir / "UefiSevenSetup.vbs", "\\Windows\\System32\\UefiSevenSetup.vbs"},
+            {s2_u7_empty, "\\Windows\\System32\\UefiSeven"},
+            {s2_u7 / "bootx64.efi", "\\Windows\\System32\\UefiSeven\\bootx64.efi"},
+        };
+        if (u7_ini.has_value()) {
+            wim_items.emplace_back(s2_u7 / "UefiSeven.ini", "\\Windows\\System32\\UefiSeven\\UefiSeven.ini");
+        }
+        for (const auto& [src_path, dst_wim_path] : wim_items) {
+            if (auto t = set_path_timestamps_utc(src_path, fixed_ft); !t) {
+                return std::unexpected(t.error());
+            }
+            const std::string cmd_line = std::format(
+                "add --no-acls '{}' '{}'\n",
+                format_path_for(*wimlib, src_path),
+                dst_wim_path);
+            if (auto r = run_tool(
+                    {wimlib->string(), "update", format_path_for(*wimlib, *boot_wim), "2", "--threads=1"},
+                    wimlib->parent_path(), cmd_line);
+                !r) {
+                return std::unexpected(r.error());
+            }
+        }
         if (auto r = run_tool(
-                {wimlib->string(), "update", format_path_for(*wimlib, *boot_wim), "2"},
-                wimlib->parent_path(), wim_cmds);
+                {
+                    wimlib->string(),
+                    "info",
+                    format_path_for(*wimlib, *boot_wim),
+                    "2",
+                    "--image-property",
+                    std::format("LASTMODIFICATIONTIME/HIGHPART=0x{:08X}", opts.timestamp_utc.filetime_high()),
+                    "--image-property",
+                    std::format("LASTMODIFICATIONTIME/LOWPART=0x{:08X}", opts.timestamp_utc.filetime_low()),
+                },
+                wimlib->parent_path());
             !r) {
             return std::unexpected(r.error());
         }
         if (auto r = run_tool(
-                {wimlib->string(), "optimize", format_path_for(*wimlib, *boot_wim), "--check"},
+                {wimlib->string(), "optimize", format_path_for(*wimlib, *boot_wim), "--check", "--threads=1"},
                 wimlib->parent_path());
             !r) {
             return std::unexpected(r.error());
@@ -795,6 +918,8 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
             "-h",
             "-u2",
             "-udfver102",
+            "-g",
+            opts.timestamp_utc.to_oscdimg_flag(),
             "-l" + opts.volume_label,
             bootdata,
             format_path_for(*oscdimg, iso_dir),
@@ -823,6 +948,7 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
     manifest.set("mode", mode_to_string(opts.mode));
     manifest.set("ini_preset", opts.ini_file.has_value() ? "custom" : preset_to_string(opts.ini_preset));
     manifest.set("volume_label", opts.volume_label);
+    manifest.set("timestamp_utc", opts.timestamp_utc.to_iso8601_utc());
     manifest.set("input_iso", input_iso.string());
     manifest.set("uefiseven_efi_sha256", sha256_hex(u7_efi));
     if (u7_ini.has_value()) {
