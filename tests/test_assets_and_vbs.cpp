@@ -25,6 +25,20 @@ void test_embedded_assets_pure_7bit_ascii() {
     chk_asset(assets::kUefiSevenSetupVbs, "UefiSevenSetup.vbs");
     chk_asset(assets::kUefiSevenUnattendedIni, "UefiSeven.unattended.ini");
     chk_asset(assets::kReadmeUefiSevenTxt, "README_UefiSeven.txt");
+
+    // Cross-OS determinism: LF, CRLF, and mixed inputs must normalize to identical CRLF bytes
+    const std::string lf_sample = "[config]\nskiperrors=1\nverbose=0\n";
+    const std::string crlf_sample = "[config]\r\nskiperrors=1\r\nverbose=0\r\n";
+    const std::string mixed_sample = "[config]\r\nskiperrors=1\nverbose=0\r";
+    auto n_lf = normalize_crlf_ascii(
+        {reinterpret_cast<const std::uint8_t*>(lf_sample.data()), lf_sample.size()}, "lf");
+    auto n_crlf = normalize_crlf_ascii(
+        {reinterpret_cast<const std::uint8_t*>(crlf_sample.data()), crlf_sample.size()}, "crlf");
+    auto n_mixed = normalize_crlf_ascii(
+        {reinterpret_cast<const std::uint8_t*>(mixed_sample.data()), mixed_sample.size()}, "mixed");
+    REQUIRE(n_lf.has_value() && n_crlf.has_value() && n_mixed.has_value());
+    CHECK(*n_lf == *n_crlf);
+    CHECK(*n_lf == *n_mixed);
 }
 
 void test_winpeshl_ini_comma_syntax() {

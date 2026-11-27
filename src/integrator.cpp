@@ -120,16 +120,24 @@ load_uefiseven_payload(
         if (upstream_ini.has_value()) {
             ini_bytes = std::move(upstream_ini);
         } else {
-            std::string s(reinterpret_cast<const char*>(assets::kUefiSevenUnattendedIni.data()),
-                          assets::kUefiSevenUnattendedIni.size());
+            auto norm = normalize_crlf_ascii(
+                assets::kUefiSevenUnattendedIni, "UefiSeven.unattended.ini");
+            if (!norm) {
+                return std::unexpected(norm.error());
+            }
+            std::string s(norm->begin(), norm->end());
             if (const auto pos = s.find("skiperrors=1"); pos != std::string::npos) {
                 s.replace(pos, 12, "skiperrors=0");
             }
             ini_bytes = std::vector<std::uint8_t>(s.begin(), s.end());
         }
     } else {
-        ini_bytes = std::vector<std::uint8_t>(
-            assets::kUefiSevenUnattendedIni.begin(), assets::kUefiSevenUnattendedIni.end());
+        auto norm = normalize_crlf_ascii(
+            assets::kUefiSevenUnattendedIni, "UefiSeven.unattended.ini");
+        if (!norm) {
+            return std::unexpected(norm.error());
+        }
+        ini_bytes = std::move(*norm);
     }
 
     return std::pair{std::move(efi_bytes), std::move(ini_bytes)};
@@ -685,7 +693,12 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
                 return std::unexpected(w.error());
             }
         }
-        if (auto w = write_file_bytes(rec_dir / "README_UefiSeven.txt", assets::kReadmeUefiSevenTxt); !w) {
+        auto readme_norm = normalize_crlf_ascii(
+            assets::kReadmeUefiSevenTxt, "README_UefiSeven.txt");
+        if (!readme_norm) {
+            return std::unexpected(readme_norm.error());
+        }
+        if (auto w = write_file_bytes(rec_dir / "README_UefiSeven.txt", *readme_norm); !w) {
             return std::unexpected(w.error());
         }
     }

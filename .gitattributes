@@ -1,0 +1,7 @@
+# Enforce deterministic line endings across Windows, Linux, and macOS
+* text=auto eol=lf
+
+# Windows / WinPE / UefiSeven plain-text assets (CRLF for Win7 Notepad & WinPE compatibility)
+assets/*.ini text eol=crlf
+assets/*.vbs text eol=crlf
+assets/*.txt text eol=crlf
