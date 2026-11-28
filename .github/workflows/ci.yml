@@ -12,25 +12,35 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure (MSVC C++23, static CRT)
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
+      - name: Configure (MSVC x64 - UefiSeven-Next EFI + u7gop.sys + C++23 ISO Integrator)
+        run: cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
 
       - name: Build
         run: cmake --build build --config Release
 
-      - name: Test (CTest + live cscript VBS selftest)
+      - name: Test (CTest + live cscript VBS selftest + PE/EFI/Driver artifact verification)
         run: ctest --test-dir build -C Release --output-on-failure -V
 
-      - name: Verify CLI entrypoint
+      - name: Verify CLI entrypoints & built UefiSeven-Next binaries
         run: |
           .\build\Release\uefiseven-iso.exe --version
           .\build\Release\uefiseven-iso.exe --help
+          .\build\Release\uefiseven-deploy.exe --version
+          .\build\Release\uefiseven-deploy.exe diag
+          Get-Item .\build\Release\UefiSevenNext.efi, .\build\Release\UefiSevenNextDxe.efi, .\build\Release\u7gop.sys, .\build\Release\uefiseven-iso.exe, .\build\Release\uefiseven-deploy.exe
 
-      - name: Upload Windows static binary
+      - name: Upload UefiSeven-Next Windows x64 Suite
         uses: actions/upload-artifact@v4
         with:
-          name: uefiseven-iso-windows-x64
-          path: build/Release/uefiseven-iso.exe
+          name: uefiseven-next-windows-x64
+          path: |
+            build/Release/UefiSevenNext.efi
+            build/Release/UefiSevenNextDxe.efi
+            build/Release/u7gop.sys
+            build/Release/uefiseven-iso.exe
+            build/Release/uefiseven-deploy.exe
+            scripts/Drag_ISO_Here.cmd
+            scripts/build_release.cmd
 
   build-linux:
     runs-on: ubuntu-latest

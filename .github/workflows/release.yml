@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.0.0)'
+        description: 'Release tag name (e.g. v3.0.0)'
         required: true
         type: string
 
@@ -20,23 +20,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure (MSVC C++23, static CRT)
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
+      - name: Configure (MSVC x64 - Full UefiSeven-Next Suite, static CRT)
+        run: cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
 
       - name: Build
         run: cmake --build build --config Release
 
-      - name: Test (CTest + live cscript VBS selftest)
+      - name: Test (6/6 CTest + live cscript VBS selftest + PE/EFI/Driver verification)
         run: ctest --test-dir build -C Release --output-on-failure -V
 
       - name: Package Windows x64 Release ZIP
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
-          $pkg = "uefiseven-iso-$tag-windows-x64"
+          $pkg = "UefiSeven-Next-$tag-windows-x64"
           New-Item -ItemType Directory -Path "dist\$pkg" -Force | Out-Null
+          Copy-Item "build\Release\UefiSevenNext.efi" "dist\$pkg\"
+          Copy-Item "build\Release\UefiSevenNextDxe.efi" "dist\$pkg\"
+          Copy-Item "build\Release\u7gop.sys" "dist\$pkg\"
           Copy-Item "build\Release\uefiseven-iso.exe" "dist\$pkg\"
+          Copy-Item "build\Release\uefiseven-deploy.exe" "dist\$pkg\"
           Copy-Item "scripts\Drag_ISO_Here.cmd" "dist\$pkg\"
+          Copy-Item "scripts\build_release.cmd" "dist\$pkg\"
+          Copy-Item "assets\UefiSeven.unattended.ini" "dist\$pkg\UefiSeven.ini"
           Copy-Item "LICENSE" "dist\$pkg\"
           Copy-Item "README.md" "dist\$pkg\"
           Compress-Archive -Path "dist\$pkg\*" -DestinationPath "dist\$pkg.zip" -Force
@@ -64,9 +70,9 @@ jobs:
       - name: Package Linux x64 Release tarball
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          PKG="uefiseven-iso-${TAG}-linux-x64"
+          PKG="UefiSeven-Next-${TAG}-linux-x64"
           mkdir -p "dist/${PKG}"
-          cp build/uefiseven-iso LICENSE README.md "dist/${PKG}/"
+          cp build/uefiseven-iso build/uefiseven-deploy LICENSE README.md "dist/${PKG}/"
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
 
       - name: Upload Linux asset
@@ -99,5 +105,5 @@ jobs:
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
           gh release create "${TAG}" release-assets/* \
-            --title "uefiseven-iso-integrator ${TAG}" \
+            --title "UefiSeven-Next ${TAG}" \
             --generate-notes

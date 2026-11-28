@@ -1,139 +1,129 @@
-# uefiseven-iso-integrator
+# UefiSeven-Next
 
 [![CI](https://github.com/hot-YUser/uefiseven-iso-integrator/actions/workflows/ci.yml/badge.svg)](https://github.com/hot-YUser/uefiseven-iso-integrator/actions/workflows/ci.yml)
-![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C?logo=cplusplus&logoColor=white)
+![C11 / C++23](https://img.shields.io/badge/C11%20%7C%20C%2B%2B23-00599C?logo=cplusplus&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
-Deterministically integrate [**UefiSeven**](https://github.com/manatails/uefiseven) into any Windows 7 x64 ISO so it boots and installs cleanly on **UEFI Class 3 (no CSM)** hardware while preserving **100% Legacy BIOS**, **UEFI + CSM**, and **bit-for-bit untouched `sources\install.wim`** integrity.
+**Pure-UEFI x64 Windows 7 compatibility suite with first-class, default support for modern UEFI Class 3 hardware (both unlockable and locked-`0xC0000`) and Hyper-V Generation 2 (Pure UEFI, VMBus-only, Dynamic Memory, Multi-vCPU)** — while keeping **`sources\install.wim` 100% untouched** and preserving full Legacy BIOS & classic UefiSeven compatibility.
 
-Written in **modern C++23** with **zero third-party library dependencies**, compiling into a single static standalone executable (~680 KB on Windows MSVC `/MT`) with all WinPE and recovery assets embedded at build time.
-
-以 **純 C++23（零第三方函式庫依賴、單一靜態執行檔）** 實作的標準化、可位元複現 [**UefiSeven**](https://github.com/manatails/uefiseven) Windows 7 x64 ISO 整合工具：讓純 UEFI（無 CSM / UEFI Class 3）環境開箱即用，同時 100% 保留 Legacy BIOS、UEFI + CSM 相容性，且**完全不動 `sources\install.wim`**。
+**UefiSeven-Next** 是一套專為 **純 UEFI x64（無 CSM / UEFI Class 3）與 Hyper-V 第 2 代（Gen 2）** 打造的優雅 Windows 7 相容套件：包含雙顯示引擎 UEFI 預載器與執行期 DXE 修補引擎、100% 唯讀 ACPI `U7FB` 通用 GOP 顯示驅動（`u7gop.sys`）、獨立 ESP 部署與診斷工具（`uefiseven-deploy`），以及可位元複現的純 C++23 ISO 整合工具（`uefiseven-iso`），**全程不修改 `sources\install.wim`**。
 
 ---
 
-## Key Features / 核心特色
+## Architecture Overview / 套件架構（四大核心模組）
 
-- **Pure C++23, Zero Library Dependencies**:
-  - Self-contained **FAT12 + VFAT Long File Name (LFN)** image editor (`src/fat12.cpp`) with deterministic DOS timestamps, FAT copy sync checks, and round-trip verification — no Linux `mount -o loop` or `mtools` required.
-  - Built-in FIPS 180-4 **SHA-256** (`src/sha256.cpp`), **PE32+ EFI** verifier (`src/pe_verify.cpp`), **El Torito** inspector (`src/eltorito.cpp`), and deterministic **JSON** manifest serializer (`src/json_writer.cpp`).
-  - WinPE & recovery assets (`assets/*`) are embedded directly into the executable via pure CMake (`cmake/embed_assets.cmake`) — no Python or script runtime needed.
-- **Strict Upstream Fidelity Options**:
-  - `--mode full` *(default)*: Integrates **Stage 1** (optical `efisys.bin` / `efisys_noprompt.bin` + USB `\efi\Boot\`) **AND Stage 2** (`boot.wim` Index 2 pre-reboot automatic GPT ESP patcher via `winpeshl.ini` + `UefiSevenSetup.vbs`).
-  - `--mode stage1-only`: Wraps Stage 1 UEFI loaders **only**, leaving both `sources\boot.wim` and `sources\install.wim` **100% bit-for-bit untouched** (for users who prefer manual UEFI Shell HDD patching per upstream README).
-  - `--ini-preset {unattended,upstream,none}` & `--uefiseven-efi`: Supports official `manatails/uefiseven` v1.30 or any compatible fork (e.g., `shinandri/uefiseven`, `3q5i/uefiseven_am5`) with your choice of `UefiSeven.ini`.
-- **Fail-Closed Binary & Safety Verification**:
-  - Pre-validates every wrapped `.original.efi` binary against UefiSeven's exact `CheckBootMgrGuid` requirements (`PE32+ x64`, `Subsystem == 10`, 8-byte aligned `{9DEA862C-5CDD-4E70-ACC1-F32B344D4795}`).
-  - Explicitly refuses to touch `\bootmgr.efi` (`Subsystem == 16`) or `sources\install.wim` (asserts identical SHA-256 before and after ISO rebuild).
-  - Stage 2 ESP patcher is pure 7-bit ASCII, language-independent (matches GPT ESP GUID `c12a7328-f81f-11d2-ba4b-00a0c93ec93b`), refuses to touch installer USBs or Windows 10/11 (`10.0.*`) bootloaders, verifies backup before overwrite, and writes `UefiSeven_AutoInstall.log`.
-- **Full-ISO Bit-for-Bit Reproducibility**: Locks UTC timestamps (default `2021-10-04T00:00:00Z`, customizable via `--timestamp`) across FAT12 `efisys.bin`, Stage 2 `boot.wim` (canonical single-item `--no-acls` updates + `SetFileTime` + WIM XML `LASTMODIFICATIONTIME`), and `oscdimg` (`-g -t`), so identical inputs always produce the **exact same 5 GB output `.iso` SHA-256** across runs, compilers, machines, and timezones.
-- **Independent Auditing (`--verify-only`)**: Inspects any ISO's El Torito `0x00` BIOS & `0xEF` UEFI catalog, embedded FAT12 LFN image, PE/GUID headers, and WIM integrity, outputting a JSON manifest.
+| Component | Source | Output | Purpose |
+| --- | --- | --- | --- |
+| **1. Modular UEFI Pre-loader & Runtime DXE** | [`efi/`](efi/) | `UefiSevenNext.efi` (~30 KB)<br>`UefiSevenNextDxe.efi` (~17 KB) | Freestanding C11 (zero EDK2, zero XMM/SSE in boot hooks). Reads `UefiSeven.ini` (silent by default), automatically chooses **FakeVESA `INT 10h`** on unlockable `0xC0000` bare-metal/VMware (zero drivers, zero `testsigning`, zero kernel hooks) or **read-only ACPI `"U7FB"` GOP handoff** on locked `0xC0000` & Hyper-V Gen 2. Rebuilds `MADT`/`FADT`/`DSDT` in `EfiACPIReclaimMemory` and applies strictly platform-gated Gen 2 kernel patches only when needed. |
+| **2. Read-Only UEFI GOP Video Miniport** | [`drivers/hvfb64/`](drivers/hvfb64/) | `u7gop.sys` (~5.6 KB) | Freestanding C11 (zero WDK). Queries the custom read-only ACPI `"U7FB"` table via `ZwQuerySystemInformation(76)` (zero PE memory tampering) and drives Windows 7 inbox `framebuf.dll` in **32-bit True Color**. Cleanly stays dormant (`ERROR_DEV_NOT_EXIST`) on Legacy BIOS & FakeVESA systems. |
+| **3. ESP Deployment & Diagnostics CLI** | [`src/deploy.cpp`](src/deploy.cpp) | `uefiseven-deploy.exe` | Zero-DLL C++23 CLI for direct ESP / USB / VHDX `install`, `status`, bit-for-bit verified `uninstall` rollback, and live zero-privilege ACPI/CPUID `diag`. |
+| **4. Reproducible ISO Integrator** | [`src/integrator.cpp`](src/integrator.cpp), [`assets/`](assets/) | `uefiseven-iso.exe` | Zero-DLL C++23 ISO integrator with pure-C++23 FAT12 LFN editor, PE32+ verifier, El Torito auditor, idempotent upgrade from classic UefiSeven 1.30 ISOs, automatic WinPE `boot.wim` `u7gop.sys` registration, and Stage 2 `UefiSevenSetup.vbs`. |
 
 ---
 
-## One-Click Usage (Windows Release — Zero Install) / 一鍵傻瓜式使用（推薦）
+## How One Universal Binary Elegantly Handles Every Platform
 
-1. Download `uefiseven-iso-<version>-windows-x64.zip` from [**GitHub Releases**](https://github.com/hot-YUser/uefiseven-iso-integrator/releases) and extract it anywhere.
-2. **Drag and drop** any Windows 7 x64 `.iso` onto **`Drag_ISO_Here.cmd`** (or simply double-click `Drag_ISO_Here.cmd` to browse for your ISO).
-3. On first run, `Drag_ISO_Here.cmd` automatically fetches and **SHA-256 verifies** all required official tools directly from their upstream vendor CDNs into a local `tools\` cache — **zero manual installs and zero admin rights required**:
-   - `UefiSeven 1.30` (`github.com/manatails/uefiseven`)
-   - `wimlib 1.14.5` (`wimlib.net`)
-   - Portable `7-Zip 23.01` (`7-zip.org`, reused if already installed)
-   - Microsoft ADK `oscdimg.exe` (`download.microsoft.com`, 76 KB CAB, reused if ADK is already installed)
-4. Outputs `<OriginalName>_UefiSeven.iso` and `<OriginalName>_UefiSeven.manifest.json` next to your source ISO, verified end-to-end.
+| Hardware / Firmware Class | Display Engine Selected | Kernel Hooks Installed | Target OS `testsigning` |
+| --- | --- | --- | --- |
+| **Legacy BIOS / CSM** | Native VGA BIOS | None (`UefiSevenNext.efi` never runs) | OFF (100% stock) |
+| **Bare-metal UEFI Class 3 / VMware / VirtualBox (`0xC0000` unlockable)** | **FakeVESA `INT 10h`** (via `EFI_LEGACY_REGION2` / `0xC0000`) | **None** (zero hooks, zero patches!) | **OFF** (100% Microsoft-signed, zero watermark) |
+| **Locked-`0xC0000` UEFI Class 3 / Stock QEMU OVMF** | **Read-only ACPI `"U7FB"` + `u7gop.sys`** | **None** (unless ACPI FADT lacks 32-bit regs) | ON (for `u7gop.sys`) |
+| **Hyper-V Generation 2 (VMBus-only, Dynamic Memory, Multi-vCPU)** | **Read-only ACPI `"U7FB"` + `u7gop.sys`** | **Platform-gated Gen 2 patches** (verified via `.pdata` & PE section flags) | ON (for `u7gop.sys`) |
+
+### What UefiSeven-Next Normalizes on Hyper-V Gen 2 (All Strictly In-RAM)
+
+1. **ACPI `MADT` (`PCAT_COMPAT`)**: Sets `MADT.Flags |= 1` in an `EfiACPIReclaimMemory` copy to eliminate `BugCheck 0x79 (MISMATCHED_HAL)`.
+2. **ACPI `FADT` 32-bit I/O Backfill**: Populates 32-bit `PM_TMR_BLK` (`0x408`) / `PM1a_CNT_BLK` (`0x404`) from 64-bit `X_*` GAS fields so `HalpScaleTimers` never hangs on missing legacy CMOS/8254 timers.
+3. **ACPI `DSDT` VMBus `_HID`/`_CID` Swap (Zero AML Size Change)**: Swaps `Name(_HID,"MSFT1000") + Name(_CID,"VMBus")` ↔ `Name(_HID,"VMBus") + Name(_CID,"MSFT1000")` in-place (identical 27-byte AML length) so stock Windows 7 `acpi.sys` and `wvmbus.inf` natively bind all Gen 2 VMBus devices (`storvsc`, `netvsc`, `hyperkbd`, `VMBusHID`, Dynamic Memory, and all 6 Integration Services).
+4. **ACPI `"U7FB"` Custom Table**: Appends a 72-byte read-only ACPI `"U7FB"` table (with valid ACPI checksum) into XSDT/RSDT so `u7gop.sys` retrieves live GOP parameters via standard `ZwQuerySystemInformation(SystemFirmwareTableInformation)` without modifying its own image.
+5. **Platform-Gated 4-Stage Boot Hook (`bootmgfw` → `bootmgr` → `winload!OslFwpKernelSetupPhase1`)**:
+   - `ntoskrnl.exe!InitializeDynamicPartitioningPolicy` → verified in discardable `INIT` section (100% PatchGuard-immune) → `0xC3` (`ret`) for Hyper-V Dynamic Memory.
+   - `acpi.sys!ACPIEnableEnterACPIMode` → verified inside `.pdata` bounds → fixes `BugCheck 0xA5 (0x11, 6)`.
+   - `hal.dll!HalStartNextProcessor` → register-agnostic decoder inside `.pdata` bounds NOPing the 3 obsolete `[reg+0x467]` warm-reset accesses → fixes `BugCheck 0x50` on multi-vCPU AP startup (optional via `smp_patch=1`).
+   - `ntoskrnl.exe` ESU (2020–2026) `IBRS` check → verified inside `.pdata` bounds → fixes `BugCheck 0x5D ('IBRS')` on asymmetric/hybrid multi-vCPU hosts (optional via `ibrs_patch=1`).
+   - Runtime diagnostics (`verbose=0`, `crashmsr=0` by default) controlled cleanly via `UefiSeven.ini` with zero recompilation.
 
 ---
 
-## Build from Source / 從原始碼建置
+## Verified Live End-to-End Matrix / 實機驗證紀錄
 
-### Build Requirements
-- **CMake 3.25+**
-- **C++23 compiler**: MSVC 19.38+ (Visual Studio 2022/2026), GCC 13+, or Clang 17+
+Verified autonomously on **Windows 11 + Hyper-V Generation 2** (**8 vCPUs**, **4 GB Dynamic Memory**, **Secure Boot Off**, **Zero CSM**):
 
-### Windows (MSVC — Static Single-File `.exe`)
+- **Silent Cold Boot to Desktop (`7 Final`, Windows 7 Ultimate SP1 x64 Build 7601.28117 on GPT VHDX)**:
+  - Silent UEFI handoff (zero console clutter via `UefiSeven.ini` `verbose=0`) → 34-second cold boot straight to 1024×768 32-bit Desktop (`CPU=0%`, `31 processes`) via read-only ACPI `"U7FB"` `u7gop.sys`, with all 8 vCPUs online, VMBus synthetic networking connected, and **all 6 Hyper-V Integration Services reporting `OK`**.
+- **Out-of-the-Box ISO Build & WinPE Setup GUI (`uefiseven-iso.exe`)**:
+  - Real 5 GB ISO built directly by `uefiseven-iso.exe` (idempotent upgrade + automatic WinPE `boot.wim` `u7gop.sys` registration + independent `install.wim` SHA-256 verification) cold-booted straight into the 1024×768 32-bit Traditional Chinese Windows 7 Setup GUI on Hyper-V Gen 2 in 33 seconds with zero manual post-processing.
+
+---
+
+## Build from Source / 固定腳本建置（零 EDK2、零 WDK）
+
+### One-Click Fixed Release Script (Windows MSVC x64)
+```cmd
+scripts\build_release.cmd
+```
+Builds the entire suite (`UefiSevenNext.efi`, `UefiSevenNextDxe.efi`, `u7gop.sys`, `uefiseven-iso.exe`, `uefiseven-deploy.exe`), runs all **6 CTest suites**, and stages a portable release bundle under `dist\UefiSeven-Next-v3.0.0-win64\`.
+
+### Manual CMake + Ninja (Windows x64 / Linux)
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure -V
 ```
-*(Or with the Visual Studio multi-config generator: `cmake -S . -B build && cmake --build build --config Release && ctest --test-dir build -C Release --output-on-failure`.)*
-
-### Windows (MSYS2 UCRT64 / MinGW-w64) or Linux
-```bash
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-
----
-
-## Runtime Tool Requirements / 執行期外部工具需求
-
-- **7-Zip / NanaZip** (`7z` or `7z.exe`)
-- **Microsoft ADK `oscdimg.exe`** (for dual-boot UDF 1.02 ISO creation)
-- **`wimlib-imagex`** (required for `--mode full`; not required for `--mode stage1-only`)
-- **Upstream UefiSeven archive or binary** (e.g. [`UefiSeven_1.30.zip`](https://github.com/manatails/uefiseven/releases/tag/1.30), SHA-256 `893c21ea6400cae8376d556625971b319923f41afbb2f720302e6cb07da4e6da`)
 
 ---
 
 ## Quick Start / 快速使用
 
-### 1. Full Automated Mode (Stage 1 + Stage 2 Auto ESP Patcher)
+### 1. Build a Universal Windows 7 UEFI ISO (`uefiseven-iso`)
 ```powershell
 uefiseven-iso.exe `
   --input  "Win7_x64_Source.iso" `
-  --output "Win7_x64_UefiSeven.iso" `
-  --mode full `
-  --uefiseven-zip "UefiSeven_1.30.zip" `
-  --ini-preset unattended `
+  --output "Win7_x64_UefiSevenNext.iso" `
   --manifest "build-manifest.json"
 ```
+*(Or drag and drop any Windows 7 x64 `.iso` — fresh or previously built with classic UefiSeven 1.30 — onto [`scripts/Drag_ISO_Here.cmd`](scripts/Drag_ISO_Here.cmd).)*
 
-### 2. Pure Stage 1 Mode (`boot.wim` & `install.wim` 100% Untouched)
+### 2. Deploy Directly to an Existing ESP / USB / Mounted VHDX (`uefiseven-deploy`)
 ```powershell
-uefiseven-iso.exe `
-  --input  "Win7_x64_Source.iso" `
-  --output "Win7_x64_UefiSeven_Stage1Only.iso" `
-  --mode stage1-only `
-  --uefiseven-zip "UefiSeven_1.30.zip" `
-  --ini-preset upstream
+# Inspect ESP state
+uefiseven-deploy.exe status --esp S:\
+
+# Install on bare-metal / VMware UEFI Class 3 (FakeVESA, zero drivers, zero testsigning)
+uefiseven-deploy.exe install --esp S:\
+
+# Install on Hyper-V Gen 2 / locked-0xC0000 (ESP + read-only u7gop.sys + VMBus boot-start)
+uefiseven-deploy.exe install --esp S:\ --windows W:\Windows --u7gop-sys u7gop_signed.sys --hyperv-gen2
+
+# Clean bit-for-bit verified rollback to stock Windows 7 bootmgfw.efi
+uefiseven-deploy.exe uninstall --esp S:\
+
+# Live zero-privilege ACPI (APIC / FACP / U7FB) & CPUID diagnostics
+uefiseven-deploy.exe diag
 ```
 
-### 3. Using an Alternative UefiSeven Fork (e.g. AM5 / Custom GOP Resolution)
-```powershell
-uefiseven-iso.exe `
-  --input  "Win7_x64_Source.iso" `
-  --output "Win7_x64_UefiSeven_Fork.iso" `
-  --uefiseven-efi "path\to\fork\bootx64.efi" `
-  --ini-file "path\to\custom\UefiSeven.ini"
+### 3. Runtime Configuration (`UefiSeven.ini`)
+Place `UefiSeven.ini` alongside `bootmgfw.efi` / `bootx64.efi`:
+```ini
+[config]
+skiperrors=1       ; unattended boot (default: 1)
+verbose=0          ; silent boot (default: 0; set 1 for UEFI diagnostic output)
+force_fakevesa=0   ; force FakeVESA INT 10h even if native CSM VBIOS exists
+gop_acpi=1         ; publish read-only ACPI "U7FB" table when GOP mode is active
+hyperv_patches=1   ; enable platform-gated Hyper-V Gen 2 patches (ignored on bare-metal)
+smp_patch=1        ; fix HalStartNextProcessor [reg+0x467] for multi-vCPU Gen 2
+ibrs_patch=1       ; fix Win7 ESU spurious 0x5D 'IBRS' on asymmetric/Gen 2 APs
+crashmsr=0         ; debug-only Hyper-V Crash MSR hook in KeBugCheckEx (default: 0)
 ```
-
-### 4. Standalone Audit of an Integrated ISO
-```powershell
-uefiseven-iso.exe `
-  --verify-only "Win7_x64_UefiSeven.iso" `
-  --expect-install-wim-sha256 "<original_install_wim_sha256>"
-```
-
----
-
-## Important Hardware & Deployment Notes / 使用須知與已知限制
-
-1. **Secure Boot must be Disabled**: Neither Windows 7 nor UefiSeven supports factory UEFI Secure Boot on UEFI Class 3 hardware. *(Heard media claims that "KB5017361 added native Secure Boot to Windows 7"? Read our primary-source debunking and 2026 DBX/CA analysis in [`docs/SECURE_BOOT_RESEARCH.md`](docs/SECURE_BOOT_RESEARCH.md).)*
-2. **USB Creation when `install.wim` > 4 GB**: Write the ISO using **Rufus** (GPT / UEFI, automatic UEFI:NTFS) or **Ventoy**.
-3. **Interactive UI Difference in `--mode full`**: Because Stage 2 launches `X:\setup.exe /noreboot`, Windows 7's `autorun.dll` automatically skips the initial *"Install Now / Repair your computer"* splash and opens `Sources\setup.exe` directly on the Language selection screen. At the end of Phase 1, Setup shows *"Setup will continue after restarting your computer"* with a `Close` button, exits cleanly with code `0`, `UefiSevenSetup.vbs` patches the target GPT ESP in ~1 second, and WinPE automatically reboots into Phase 2. *(To access Startup Repair, press `Shift+F10` and run `X:\sources\recovery\RecEnv.exe`, or use `--mode stage1-only`.)*
-4. **Hardware Requiring Writable `0xC0000` Shadow RAM**: Upstream UefiSeven 1.30 installs its FakeVESA INT 10h stub at `0xC0000`. Firmware that permanently locks `0xC0000` without `EFI_LEGACY_REGION(2)_PROTOCOL` or writable MTRR (including stock QEMU OVMF unless Q35 PAM1/PAM2 is unlocked, and certain AMD/OEM laptops — see upstream Issues #7, #22, #72) will print `Unable to unlock VGA ROM memory at C0000, aborting`. This is an upstream UefiSeven/firmware constraint, not an ISO integration defect.
-5. **Dual-Boot Shared ESP with Windows 10/11**: By design, `UefiSevenSetup.vbs` **refuses** to overwrite any `bootmgfw.efi` whose version is not `6.1.*` (Windows 7). Dual-booting Windows 7 on a shared Windows 10/11 ESP (`10.0.*`) will never corrupt Windows 10/11, but Windows 7 will require a dedicated ESP or manual UefiSeven configuration.
-6. **Future Windows Updates**: If a future Windows Boot Manager update overwrites `<ESP>\EFI\Microsoft\Boot\bootmgfw.efi`, use the bundled `\UefiSeven\README_UefiSeven.txt` on the ISO to restore UefiSeven in 3 commands.
 
 ---
 
 ## Documentation / 深入文件
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Binary & protocol architecture (El Torito, pure-C++23 FAT12 LFN, PE/GUID, WinPE 3.1 `winpeshl.exe` & `/noreboot` internals).
-- [`docs/VERIFICATION.md`](docs/VERIFICATION.md) — Reproducible live QEMU + WHPX + OVMF (UEFI Class 3) & SeaBIOS (Legacy BIOS) end-to-end test procedures and observed results.
-- [`docs/SECURE_BOOT_RESEARCH.md`](docs/SECURE_BOOT_RESEARCH.md) — Windows 7 Secure Boot & **KB5017361** primary-source research report (debunking media myths, Authenticode/PE evidence, UEFI Class 3 `vga.sys` bottleneck, and 2024–2026 BlackLotus DBX / 2011 CA expiration impact).
+- [`docs/VERIFICATION.md`](docs/VERIFICATION.md) — Reproducible live QEMU / OVMF / SeaBIOS & Hyper-V Gen 2 verification procedures.
+- [`docs/SECURE_BOOT_RESEARCH.md`](docs/SECURE_BOOT_RESEARCH.md) — Windows 7 Secure Boot & **KB5017361** primary-source research report.
 
 ## License
 
-MIT License — see [`LICENSE`](LICENSE). Does not bundle or redistribute any Microsoft binaries or UefiSeven binaries.
+MIT License — see [`LICENSE`](LICENSE). Does not bundle or redistribute any Microsoft binaries.

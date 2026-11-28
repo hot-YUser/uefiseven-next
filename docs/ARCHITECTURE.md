@@ -1,61 +1,100 @@
-# Technical Architecture
+# Technical Architecture — UefiSeven-Next v3.0.0
 
-This document explains every binary invariant, firmware protocol detail, and WinPE 3.1 behavior verified during the design of `uefiseven-iso-integrator`.
-
----
-
-## 1. Why Windows 7 Freezes on UEFI Class 3
-
-Windows 7 x64 supports UEFI bootloaders (`bootmgfw.efi`, `winload.efi`), but its early graphics stack (`bootvid.dll` / `vga.sys`) invokes legacy real-mode BIOS interrupt **`INT 10h`** (VESA/VGA) during the *"Starting Windows"* boot phase. On **UEFI Class 3** firmware (no Compatibility Support Module / CSM), the Interrupt Vector Table entry at `0x0000:0x0040` (`INT 10h`) is zeroed and no Legacy Video BIOS exists, causing Windows 7 to freeze at *"Starting Windows"* (often with a corrupted horizontal pixel strip along the top edge).
-
-**UefiSeven** intercepts the EFI boot path before Microsoft's bootloader runs:
-1. If an `INT 10h` handler already exists (UEFI + CSM) and `force_fakevesa=0`, it skips patching and chainloads `*.original.efi` transparently.
-2. Otherwise, it initializes a `1024x768` GOP mode (or engages `ForceVideoModeHack(1024, 768)` when `skiperrors=1`), writes a FakeVESA `INT 10h` stub into `0xC0000`, points IVT `0x0000:0x0040` to the stub, and chainloads `<self_without_.efi>.original.efi`.
-3. Before chainloading, `Filesystem.c:CheckBootMgrGuid` enforces:
-   - `ImageCodeType == EfiLoaderCode` (PE32+ `Subsystem == 10`, `IMAGE_SUBSYSTEM_EFI_APPLICATION`)
-   - An **8-byte aligned** Windows Boot Manager GUID `{9DEA862C-5CDD-4E70-ACC1-F32B344D4795}` (`2c86ea9ddd5c704eacc1f32b344d4795` LE) inside the target binary.
+This document details every firmware invariant, ACPI normalization, in-memory boot hook, display strategy, and WinPE 3.1 mechanism implemented in **UefiSeven-Next**.
 
 ---
 
-## 2. Stage 1: Dual Optical + USB UEFI Integration
+## 1. Why Windows 7 Fails on Modern UEFI Class 3 & Hyper-V Generation 2
 
-| Boot Path | Firmware Entry Point | Target Binary Checked | PE Subsystem | 8-Byte Aligned GUID | Integrated? |
-| :--- | :--- | :--- | :---: | :---: | :---: |
-| **Optical / ISO / VM** | El Torito Platform `0xEF` → FAT12 `efisys.bin` → `\EFI\BOOT\BOOTX64.EFI` | `cdboot.efi` (`440,832 B`) | `10` | Yes (`0x5CC08`) | **Yes** (`BOOTX64.ORIGINAL.EFI`) |
-| **Optical (No-Prompt)** | `efisys_noprompt.bin` → `\EFI\BOOT\BOOTX64.EFI` | `cdboot_noprompt.efi` (`440,832 B`) | `10` | Yes (`0x5CC08`) | **Yes** (`BOOTX64.ORIGINAL.EFI`) |
-| **USB / Rufus / Ventoy** | Partition `\efi\Boot\bootx64.efi` | Win7 EFI BootMgr (`672,640 B`) | `10` | Yes (`0x7C238`) | **Yes** (`bootx64.original.efi`) |
-| **ISO Root BootMgr** | `\bootmgr.efi` (loaded by `cdboot.efi` over UDF) | `bootmgr.efi` (`669,568 B`) | **`16`** | N/A | **No (MUST stay untouched)** |
-| **Legacy BIOS** | El Torito Platform `0x00` → `\boot\etfsboot.com` | `etfsboot.com` (`4,096 B`) | N/A | N/A | **No (100% preserved)** |
+Windows 7 x64 ships native UEFI bootloaders (`bootmgfw.efi`, `winload.efi`), but hits two distinct classes of incompatibility on modern pure-UEFI systems (no CSM):
 
-### Pure-C++23 Deterministic FAT12 + VFAT LFN Editor (`src/fat12.cpp`)
-Both `BOOTX64.ORIGINAL.EFI` (20 chars) and `UefiSeven.ini` (13 chars) exceed 8.3 limits and require **Microsoft VFAT Long File Name (LFN)** entries inside the 1.44 MB FAT12 `efisys.bin`:
-- `Fat12Image` (`include/uefiseven_iso/fat12.hpp`, `src/fat12.cpp`) validates the FAT12 BPB, preserves `EFISECTOR` volume label and original timestamps on `BOOTX64.ORIGINAL.EFI`, generates spec-compliant 8.3 short names (`BOOTX6~1.EFI`, `UEFISE~1.INI`) with exact rotating checksums, writes reverse-ordered UTF-16LE LFN directory entries, updates both FAT12 tables identically, and runs a full cross-link/cluster-chain validation pass using `std::expected<T, std::string>`.
-- Output images were cross-verified simultaneously by: (1) `Fat12Image` round-trip parser, (2) Windows `7z.exe`, (3) Linux kernel `mount -o loop,ro -t vfat`, and (4) live EDK2 OVMF `Fat.efi` (`FatDxe`).
-- WinPE and recovery assets (`assets/*`) are embedded at build time via `cmake/embed_assets.cmake` into `constexpr std::array<std::uint8_t, N>` tables, keeping the final CLI a zero-dependency standalone executable.
+### A. Bare-Metal UEFI Class 3 (`INT 10h` / `0xC0000`)
+- Windows 7's early graphics path (`bootvid.dll` / `vga.sys`) invokes legacy real-mode BIOS interrupt **`INT 10h`** (`0x0000:0x0040`). On UEFI Class 3 firmware, IVT `INT 10h` is empty and no Legacy VBIOS exists, causing an indefinite freeze at *"Starting Windows"*.
+- Classic `UefiSeven 1.30` fixes this by writing a FakeVESA `INT 10h` stub into `0xC0000`, which works well when legacy VGA shadow RAM is unlockable — **but fails completely on locked-`0xC0000` UEFI Class 3 laptops, stock QEMU OVMF, and Hyper-V Generation 2**.
+
+### B. Hyper-V Generation 2 (Pure UEFI, Zero Legacy PC Chipset, VMBus-Only)
+Even beyond the absence of `0xC0000`/VGA, Hyper-V Gen 2 removes the 8259 PIC, 8254 PIT, CMOS/RTC timer, PCI bus, and legacy ACPI 1.0 registers, exposing five sequential blockers in Windows 7 x64:
+
+| # | Blocker | Root Cause | UefiSeven-Next Resolution |
+| :-: | :--- | :--- | :--- |
+| **1** | `BugCheck 0x79` (`MISMATCHED_HAL`) | ACPI `MADT.Flags` bit 0 (`PCAT_COMPAT`) is `0` | Pure-RAM `MADT` copy in `EfiACPIReclaimMemory` with `PCAT_COMPAT = 1` |
+| **2** | Infinite hang in `HalpScaleTimers` | ACPI `FADT` 32-bit `PM_TMR_BLK` / `PM1a_CNT_BLK` are `0` (values only in 64-bit `X_*` GAS) | Pure-RAM `FADT` copy backfilling 32-bit fields from 64-bit `X_*` GAS |
+| **3** | Missing VMBus / `BugCheck 0x7B` | Gen 2 `DSDT` defines `VMBS` with `_HID="MSFT1000"`, `_CID="VMBus"`; Win7 `acpi.sys` never prepends `ACPI\` to `_CID` | **Zero-size-change 27-byte AML swap** (`_HID ↔ _CID`) in `DSDT` copy — stock `acpi.sys` & `wvmbus.inf` bind all 14 VMBus devices natively |
+| **4** | `MiInitFailure=14`, `0xA5 (0x11, 6)`, `0x50` (SMP AP), `0x5D ('IBRS')` | Dynamic Memory policy in `ntoskrnl`, HW-reduced ACPI enable loop in `acpi.sys`, obsolete `[reg+0x467]` warm-reset vector in `hal.dll`, asymmetric ESU `IBRS` check | **Strictly platform-gated** 4-stage in-memory boot hook (`bootmgfw → bootmgr → winload!OslFwpKernelSetupPhase1`), leaving bare-metal/VMware 100% unhooked |
+| **5** | No display (no VGA, no Gen 1 PCI S3 for `VMBusVideoM.sys`) | Gen 2 exposes UEFI GOP linear framebuffer (`0xF8000000`) only | Read-only ACPI **`"U7FB"`** table + 5.6 KB read-only `u7gop.sys` miniport driving inbox `framebuf.dll` in 32-bit True Color |
 
 ---
 
-## 3. Stage 2: Pre-Reboot Automatic HDD ESP Patching (`boot.wim` Index 2)
+## 2. Modular UEFI Pre-loader & Runtime DXE (`efi/`)
 
-During Phase 1 installation, Windows 7 Setup copies Microsoft's **unpatched** `bootmgfw.efi` from `install.wim` (`\Windows\Boot\EFI\bootmgfw.efi`) to the target hard drive's GPT ESP. Consequently, **the very first reboot freezes on UEFI Class 3 before Phase 2 or `SetupComplete.cmd` can ever execute**.
+Compiled directly as freestanding C11 with MSVC x64 (**zero EDK2 dependency**):
 
-### WinPE 3.1 Internals Verified via Binary Analysis & Live VM Testing
-1. **`winpeshl.exe` launch order**: Disassembly of Windows 7 `boot.wim` Index 2's `winpeshl.exe` confirmed:
-   - `wWinMain` unconditionally initializes WinPE PnP (`CreateThread` inside `0x8308`) **before** checking `winpeshl.ini`.
-   - `winpeshl.exe` checks `%SystemRoot%\system32\winpeshl.ini` **first**, overriding its fallback table (`%SystemDrive%\setup.exe`, `cmd.exe /k startnet.cmd`).
-   - `[LaunchApps]` is parsed via `SETUPAPI.dll!SetupOpenInfFileW(..., INF_STYLE_OLDNT | INF_STYLE_WIN4)` with 1-based `SetupGetStringFieldW` (`Field[1]` = executable, `Field[2]` = arguments), runs `ExpandEnvironmentStringsW` on both fields, launches via `CreateProcessW`, and blocks on `WaitForSingleObject`. When the last app exits, `winpeshl.exe` exits and WinPE triggers a clean system reboot.
-2. **Why `PEFirmwareType` CANNOT be used in WinPE 3.0/3.1**:
-   - Live WinPE 3.1 (Build 7601) VM testing and `wpeutil.dll` binary inspection proved that **`HKLM\SYSTEM\CurrentControlSet\Control\PEFirmwareType` does not exist in Windows 7 WinPE 3.x** (it was introduced in Windows 8 / WinPE 4.0).
-   - Similarly, `bcdedit /enum {fwbootmgr}` fails with exit code `1` when booted from optical media without a pre-existing ESP.
-3. **How `UefiSevenSetup.vbs` v2 Solves Both Cleanly**:
-   - Launches `"X:\setup.exe" /noreboot` unconditionally (`autorun.dll` detects the CLI parameter, hides the initial splash, forwards `/noreboot` to `Sources\setup.exe`, and blocks on `WaitForSingleObject`).
-   - When Phase 1 finishes, `Sources\setup.exe /noreboot` displays *"Setup will continue after restarting your computer"* (`Close`), **suppresses the hard reboot**, and exits cleanly with code `0`, returning control to `UefiSevenSetup.vbs`.
-   - `UefiSevenSetup.vbs` checks `X:\Windows\Panther\setupact.log` for Microsoft `winsetup.dll`'s own `"Detected boot environment: BIOS"` marker (fast-path skip on Legacy BIOS if still present on `X:`; otherwise on BIOS installs, `diskpart` finds zero GPT ESPs and exits in <0.5s).
-   - Scans disks via `diskpart` using **100% language-independent** table parsing and GPT EFI System Partition Type GUID **`c12a7328-f81f-11d2-ba4b-00a0c93ec93b`** (safe across `en-US`, `zh-TW`, `ja-JP`, etc.).
-   - Enforces five strict safety guards before touching any ESP:
-     1. Rejects any volume containing `\sources\install.wim`, `\sources\boot.wim`, or `\UefiSeven\bootx64.efi` (never modifies installer USBs).
-     2. Requires both `\EFI\Microsoft\Boot\bootmgfw.efi` and `\EFI\Microsoft\Boot\BCD`.
-     3. Requires `GetFileVersion(bootmgfw.efi)` to start with **`6.1.`** AND file size `> 200,000` bytes (never modifies Windows 8/10/11 bootloaders or already-installed 96 KB UefiSeven).
-     4. Requires fresh `BCD` (`Abs(DateDiff("s", Now, BCD.DateLastModified)) <= 900s` in Pass 1; Pass 2 fallback `<= 50400s` only if Pass 1 patched 0, not BIOS, and Setup exited `0`/`3010`).
-     5. Copies `bootmgfw.efi` → `bootmgfw.original.efi` and **verifies backup integrity (`> 200 KB`)** before installing UefiSeven; also updates/populates `\EFI\Boot\bootx64.efi` only if absent or Win7 `6.1.*` (never overwrites GRUB/rEFInd/Win10 fallback loaders).
-   - Persists `<ESP>\EFI\Microsoft\Boot\UefiSeven_AutoInstall.log`, removes any temporary drive letter it assigned, and exits so `winpeshl.exe` triggers a clean WinPE reboot into Phase 2.
+```text
+efi/
+├── include/
+│   ├── uefi_min.h       # UEFI 2.x, ACPI SDT/MADT/FADT/U7FB, NT LoaderBlock ABI + integer-only __movsb/__stosb
+│   └── u7_modules.h     # Internal module boundaries
+└── src/
+    ├── efi_crt.c        # Freestanding CRT primitives
+    ├── config.c         # UefiSeven.ini parser (silent by default; 100% compatible with UefiSeven 1.30 keys)
+    ├── platform.c       # CPUID 0x40000000 Hyper-V detection & live UEFI GOP capture
+    ├── fake_vesa.c      # EFI_LEGACY_REGION2 unlock + safe 0xC0000 probe + 16-bit VBE 3.0 INT 10h handler
+    ├── acpi_patch.c     # EfiACPIReclaimMemory (<4 GiB) MADT/FADT/DSDT normalizer + custom "U7FB" emitter
+    ├── bootpatch.c      # Platform-gated 4-stage boot hook (zero XMM/SSE instructions verified)
+    ├── dxe_main.c       # Thin EFI_RUNTIME_DRIVER (Subsystem 12 -> EfiRuntimeServicesCode)
+    └── loader_main.c    # Thin EFI_APPLICATION (Subsystem 10, embeds DXE via cmake/embed_dxe.cmake)
+```
+
+### Dual Display Engine & Zero-Collateral Bare-Metal Guarantee
+1. **Unlockable `0xC0000` (Bare-metal UEFI Class 3 / VMware / VirtualBox)**:
+   - `fake_vesa.c` installs the 16-bit real-mode VBE 3.0 handler at `C000:0340` (`VbeInfoBlock` at `C000:0040`, `VbeModeInfoBlock` at `C000:0240`, IVT `0x0040 → C000:0340`).
+   - `loader_main.c` omits the `"U7FB"` ACPI table and skips hooking `bootmgfw.original.efi`.
+   - Windows 7 boots with **zero kernel hooks, zero unsigned drivers, and `testsigning` OFF**.
+2. **Hyper-V Gen 2 & Locked-`0xC0000` UEFI Class 3**:
+   - `acpi_patch.c` appends a 72-byte read-only **`"U7FB"`** table (standard 36-byte `ACPI_SDT_HEADER` + 36-byte framebuffer descriptor, valid checksum) to rebuilt XSDT and RSDT.
+   - `bootpatch.c` hooks `bootmgfw` (`ImgArchEfiStartBootApplication`, exact 4-arg Vista/Win7 ABI) → `bootmgr` (WIM/WinPE) → `winload!OslFwpKernelSetupPhase1` using integer-only `__movsb`/`__stosb` (**`0` XMM instructions**, immune to `CR0.TS=1` inside Windows Boot Manager):
+     - Verifies `ntoskrnl.exe!InitializeDynamicPartitioningPolicy` resides in a discardable `INIT` section (`IMAGE_SCN_MEM_DISCARDABLE`, PatchGuard-immune) before writing `0xC3`.
+     - Verifies `acpi.sys!ACPIEnableEnterACPIMode` and `ntoskrnl.exe` ESU `IBRS` check within exact `.pdata` function bounds.
+     - Uses a register-agnostic x64 decoder (`match_warmreset467_insn`) within a single `.pdata` function to NOP the 3 legacy `[reg+0x467]` warm-reset accesses in `hal.dll!HalStartNextProcessor`.
+
+---
+
+## 3. Read-Only UEFI GOP Video Miniport (`drivers/hvfb64/u7gop.c`)
+
+Compiled directly as freestanding C11 with MSVC x64 (**zero WDK dependency**, `5,632 B`, PE32+ `Subsystem == 1` NATIVE):
+- Imports only `videoprt.sys` (`VideoPortInitialize`, `VideoPortMapMemory`, `VideoPortUnmapMemory`, `VideoPortZeroMemory`, `VideoPortSetRegistryParameters`) and `ntoskrnl.exe` (`IoRegisterBootDriverReinitialization`, `ZwQuerySystemInformation`).
+- Queries the read-only ACPI **`"U7FB"`** table via `ZwQuerySystemInformation(76 /*SystemFirmwareTableInformation*/, 'ACPI', 'U7FB')`, verifying signature `"U7FB"`, version `1`, non-zero framebuffer base/dimensions, and ACPI byte checksum.
+- **Zero PE image tampering**: `u7gop.sys` stays 100% unmodified in RAM and on disk.
+- Works cleanly as `Start=0` (Boot-Start via `IoRegisterBootDriverReinitialization`) or `Start=1` (System-Start).
+- Returns `ERROR_DEV_NOT_EXIST` immediately when `"U7FB"` is absent (Legacy BIOS or FakeVESA systems), remaining completely dormant.
+
+---
+
+## 4. Direct ESP Deployment & Diagnostics CLI (`uefiseven-deploy`)
+
+Implemented in `include/uefiseven_iso/deploy.hpp`, `src/deploy.cpp`, and `src/deploy_main.cpp`:
+- `status --esp <path>`: Classifies ESP state (`stock-win7`, `uefiseven-next`, `classic-uefiseven`, `non-win7`) using shared PE32+ `CheckBootMgrGuid` verification.
+- `install --esp <path> [--windows <W:\Windows>] [--u7gop-sys <path>] [--hyperv-gen2]`: Enforces Win7 `CheckBootMgrGuid` safety guards, performs idempotent upgrades preserving verified `bootmgfw.original.efi`, protects `\EFI\Boot\bootx64.efi`, and optionally registers `u7gop.sys` (`VgaCompatible=0`, `Attach.ToDesktop=1`), boot-start `vmbus`/`storvsc`, and Gen 2 `SynthVid` disable (`Start=4`) using an RAII `DeployRegGuard`.
+- `uninstall --esp <path>`: Verifies `bootmgfw.original.efi` integrity and restores the exact original Microsoft Windows 7 bootloader bit-for-bit.
+- `diag`: Zero-privilege live host/guest diagnostics reporting CPUID hypervisor signature and live ACPI `APIC` (`PCAT_COMPAT`), `FACP` (`PM1a_CNT_BLK`/`PM_TMR_BLK`), and `U7FB` framebuffer fields.
+
+---
+
+## 5. Deterministic ISO Integrator (`uefiseven-iso`) & WinPE Stage 2
+
+### Stage 1: Dual Optical + USB UEFI Integration
+| Boot Path | Firmware Entry Point | Target Binary Checked | PE Subsystem | Integrated? |
+| :--- | :--- | :--- | :---: | :---: |
+| **Optical / ISO / VM** | El Torito `0xEF` → FAT12 `efisys.bin` → `\EFI\BOOT\BOOTX64.EFI` | `cdboot.efi` | `10` | **Yes** (`BOOTX64.ORIGINAL.EFI`, idempotent upgrade) |
+| **Optical (No-Prompt)** | `efisys_noprompt.bin` → `\EFI\BOOT\BOOTX64.EFI` | `cdboot_noprompt.efi` | `10` | **Yes** (`BOOTX64.ORIGINAL.EFI`, idempotent upgrade) |
+| **USB / Rufus / Ventoy** | Partition `\efi\Boot\bootx64.efi` | Win7 EFI BootMgr | `10` | **Yes** (`bootx64.original.efi`, idempotent upgrade) |
+| **ISO Root BootMgr** | `\bootmgr.efi` | `bootmgr.efi` | `16` | **No (MUST stay untouched)** |
+| **Legacy BIOS** | El Torito `0x00` → `\boot\etfsboot.com` | `etfsboot.com` | N/A | **No (100% preserved)** |
+
+- **Pure-C++23 FAT12 + VFAT LFN Editor** (`src/fat12.cpp`): Deterministic 8.3 short-name generation, rotating LFN checksums, dual-FAT sync, cluster cross-link validation, and round-trip verification.
+- **Automatic WinPE `u7gop.sys` Registration**: When `--u7gop-sys` is supplied in `--mode full`, `integrator.cpp` copies `u7gop.sys` into `boot.wim` Index 2 `\Windows\System32\drivers\`, registers `Services\u7gop` (`VgaCompatible=1` for WinPE) and `vmbus`/`storvsc` Boot-Start in WinPE's offline `SYSTEM` hive (RAII-guarded), and enables `testsigning on` in the ISO's `efi\microsoft\boot\bcd`. `sources\install.wim` remains **100% SHA-256 unchanged**.
+
+### Stage 2: Pre-Reboot Automatic HDD ESP Patching (`assets/UefiSevenSetup.vbs`)
+- Launched silently via `winpeshl.ini` inside `boot.wim` Index 2 (`X:\setup.exe /noreboot`), returning control before the first reboot.
+- Pure 7-bit ASCII (safe across all localized WinPE 3.0/3.1 codepages); language-independent `diskpart` GPT ESP GUID (`c12a7328-f81f-11d2-ba4b-00a0c93ec93b`) matching; five strict safety guards protecting installer media and Windows 8/10/11 dual-boot ESPs (`6.1.*` version + `> 200 KB` + fresh BCD + backup verification).
+- **Platform-aware target OS setup (`IsUefiGopOrHyperVActive`)**: Checks `DEVICEMAP\VIDEO` for active `u7gop` or active `vmbus` before deploying `u7gop.sys` (`VgaCompatible=0`) and `testsigning on` — leaving bare-metal/VMware FakeVESA installations 100% Microsoft-signed with zero watermark.

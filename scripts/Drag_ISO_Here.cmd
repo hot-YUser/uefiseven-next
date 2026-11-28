@@ -199,7 +199,7 @@ function Ensure-Oscdimg {
 
 try {
     Write-Host "========================================================================" -ForegroundColor White
-    Write-Host " uefiseven-iso-integrator - One-Click Auto ISO Integrator" -ForegroundColor White
+    Write-Host " UefiSeven-Next - One-Click Auto ISO Integrator (Hyper-V Gen 2 + UEFI)" -ForegroundColor White
     Write-Host "========================================================================" -ForegroundColor White
 
     if ($SelfTest) {
@@ -242,31 +242,53 @@ try {
 
     $inDir  = Split-Path -Path $InputIso -Parent
     $inStem = [System.IO.Path]::GetFileNameWithoutExtension($InputIso)
-    $OutIso = Join-Path $inDir "${inStem}_UefiSeven.iso"
-    $OutMan = Join-Path $inDir "${inStem}_UefiSeven.manifest.json"
+    $NextEfi = Join-Path $ScriptDir "UefiSevenNext.efi"
+    $NextGop = Join-Path $ScriptDir "u7gop.sys"
+    $UseNext = (Test-Path $NextEfi) -and ($env:U7_CLASSIC -ne "1")
+
+    if ($UseNext) {
+        $OutIso = Join-Path $inDir "${inStem}_UefiSevenNext.iso"
+        $OutMan = Join-Path $inDir "${inStem}_UefiSevenNext.manifest.json"
+    } else {
+        $OutIso = Join-Path $inDir "${inStem}_UefiSeven.iso"
+        $OutMan = Join-Path $inDir "${inStem}_UefiSeven.manifest.json"
+    }
 
     Write-Host "Source ISO : $InputIso"
     Write-Host "Output ISO : $OutIso"
     Write-Host ""
 
-    $u7Zip  = Ensure-UefiSevenZip
     $sevenZ = Ensure-SevenZip
     $wimlib = Ensure-Wimlib
     $oscd   = Ensure-Oscdimg
 
+    $cliArgs = @(
+        "--input", $InputIso,
+        "--output", $OutIso,
+        "--mode", "full",
+        "--ini-preset", "unattended",
+        "--7z", $sevenZ,
+        "--wimlib", $wimlib,
+        "--oscdimg", $oscd,
+        "--manifest", $OutMan,
+        "--overwrite"
+    )
+
+    if ($UseNext) {
+        Write-Ok "Using bundled UefiSevenNext.efi (Hyper-V Gen 2 + Pure UEFI Class 3)"
+        $cliArgs += @("--uefiseven-efi", $NextEfi)
+        if (Test-Path $NextGop) {
+            Write-Ok "Staging bundled u7gop.sys (UEFI GOP Linear Framebuffer Video Miniport)"
+            $cliArgs += @("--u7gop-sys", $NextGop)
+        }
+    } else {
+        $u7Zip = Ensure-UefiSevenZip
+        $cliArgs += @("--uefiseven-zip", $u7Zip)
+    }
+
     Write-Host ""
-    Write-Info "Launching uefiseven-iso.exe (--mode full, --ini-preset unattended)..."
-    & $ExePath `
-        --input $InputIso `
-        --output $OutIso `
-        --mode full `
-        --uefiseven-zip $u7Zip `
-        --ini-preset unattended `
-        --7z $sevenZ `
-        --wimlib $wimlib `
-        --oscdimg $oscd `
-        --manifest $OutMan `
-        --overwrite
+    Write-Info "Launching uefiseven-iso.exe..."
+    & $ExePath @cliArgs
 
     if ($LASTEXITCODE -ne 0) {
         throw "uefiseven-iso.exe exited with code $LASTEXITCODE"
