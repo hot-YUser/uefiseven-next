@@ -24,20 +24,22 @@ namespace {
 
 void print_help() {
     std::cout
-        << "uefiseven-iso-integrator " << uefiseven_iso::kVersion << " (C++23)\n\n"
-        << "Deterministically integrate UefiSeven into a Windows 7 x64 ISO\n"
-        << "(Stage 1 ISO/USB UEFI boot + optional Stage 2 automatic pre-reboot ESP patcher)\n"
-        << "without touching install.wim or Legacy BIOS compatibility.\n\n"
+        << "UefiSeven-Next ISO Integrator " << uefiseven_iso::kVersion << " (C++23)\n\n"
+        << "Deterministically integrate UefiSeven-Next (default, Hyper-V Gen 2 + Pure UEFI Class 3)\n"
+        << "or classic UefiSeven into a Windows 7 x64 ISO without touching install.wim or Legacy BIOS.\n\n"
         << "Usage:\n"
-        << "  uefiseven-iso --input <src.iso> --output <out.iso> --uefiseven-zip <UefiSeven.zip> [options]\n"
+        << "  uefiseven-iso --input <src.iso> --output <out.iso> [options]\n"
         << "  uefiseven-iso --verify-only <integrated.iso> [--expect-install-wim-sha256 <hex>]\n\n"
         << "Options:\n"
         << "  -i, --input <ISO>                 Path to source Windows 7 x64 ISO (never modified)\n"
         << "  -o, --output <ISO>                Path for integrated output ISO\n"
         << "      --overwrite                   Overwrite --output if it exists\n"
         << "      --mode <full|stage1-only>     'full' (default) or 'stage1-only' (boot.wim untouched)\n"
-        << "      --uefiseven-zip <ZIP>         Path to official UefiSeven_1.30.zip (or compatible archive)\n"
-        << "      --uefiseven-efi <EFI>         Path to standalone bootx64.efi (official or fork)\n"
+        << "      --uefiseven-efi <EFI>         Path to UefiSevenNext.efi or custom bootx64.efi\n"
+        << "                                    (default: auto-detect sibling UefiSevenNext.efi)\n"
+        << "      --uefiseven-zip <ZIP>         Path to classic UefiSeven_1.30.zip (legacy compatibility)\n"
+        << "      --u7gop-sys <SYS>             Path to signed u7gop.sys GOP video miniport (Hyper-V Gen 2 / locked C0000)\n"
+        << "      --u7gop-cer <CER>             Optional test-signing .cer to trust in offline target OS\n"
         << "      --ini-preset <preset>         'unattended' (default), 'upstream', or 'none'\n"
         << "      --ini-file <INI>              Path to custom UefiSeven.ini (overrides --ini-preset)\n"
         << "      --label <LABEL>               UDF volume label (default: Win_7_Ultimate_x64)\n"
@@ -129,7 +131,7 @@ int main(int argc, char** argv) {
             print_help();
             return 0;
         } else if (a == "--version") {
-            std::cout << "uefiseven-iso-integrator " << uefiseven_iso::kVersion << "\n";
+            std::cout << "UefiSeven-Next " << uefiseven_iso::kVersion << " (uefiseven-iso)\n";
             return 0;
         } else if (a == "-i" || a == "--input") {
             auto v = require_value(i, a);
@@ -160,6 +162,14 @@ int main(int argc, char** argv) {
             auto v = require_value(i, a);
             if (!v) return 2;
             opts.uefiseven_efi = path_from_utf8(*v);
+        } else if (a == "--u7gop-sys") {
+            auto v = require_value(i, a);
+            if (!v) return 2;
+            opts.u7gop_sys = path_from_utf8(*v);
+        } else if (a == "--u7gop-cer") {
+            auto v = require_value(i, a);
+            if (!v) return 2;
+            opts.u7gop_cer = path_from_utf8(*v);
         } else if (a == "--ini-preset") {
             auto v = require_value(i, a);
             if (!v) return 2;
@@ -260,8 +270,24 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (!opts.uefiseven_zip.has_value() && !opts.uefiseven_efi.has_value()) {
-        std::cerr << "Error: provide --uefiseven-zip or --uefiseven-efi.\n";
-        return 2;
+        // Default to sibling UefiSevenNext.efi when built as part of the UefiSeven-Next suite
+        std::error_code ec;
+        const auto exe_dir = path_from_utf8(args[0]).parent_path();
+        const auto sibling_efi = exe_dir.empty()
+            ? std::filesystem::path("UefiSevenNext.efi")
+            : (exe_dir / "UefiSevenNext.efi");
+        if (std::filesystem::is_regular_file(sibling_efi, ec)) {
+            opts.uefiseven_efi = sibling_efi;
+            if (!opts.u7gop_sys.has_value()) {
+                const auto sibling_sys = sibling_efi.parent_path() / "u7gop.sys";
+                if (std::filesystem::is_regular_file(sibling_sys, ec)) {
+                    opts.u7gop_sys = sibling_sys;
+                }
+            }
+        } else {
+            std::cerr << "Error: provide --uefiseven-efi (e.g. UefiSevenNext.efi) or --uefiseven-zip.\n";
+            return 2;
+        }
     }
 
     auto res = uefiseven_iso::integrate_iso(opts);

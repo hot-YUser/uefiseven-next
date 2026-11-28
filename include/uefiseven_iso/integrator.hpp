@@ -15,7 +15,7 @@
 
 namespace uefiseven_iso {
 
-inline constexpr std::string_view kVersion = "2.0.1";
+inline constexpr std::string_view kVersion = "3.0.0";
 inline constexpr std::string_view kDefaultTimestampUtc = "2021-10-04T00:00:00Z";
 inline constexpr std::string_view kOfficialUefiSeven130Url =
     "https://github.com/manatails/uefiseven/releases/download/1.30/UefiSeven_1.30.zip";
@@ -65,6 +65,8 @@ struct IntegrateOptions {
     IntegrationMode mode{IntegrationMode::Full};
     std::optional<std::filesystem::path> uefiseven_zip;
     std::optional<std::filesystem::path> uefiseven_efi;
+    std::optional<std::filesystem::path> u7gop_sys;
+    std::optional<std::filesystem::path> u7gop_cer;
     IniPreset ini_preset{IniPreset::Unattended};
     std::optional<std::filesystem::path> ini_file;
     std::string volume_label{"Win_7_Ultimate_x64"};

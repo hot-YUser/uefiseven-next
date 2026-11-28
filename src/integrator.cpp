@@ -145,6 +145,93 @@ load_uefiseven_payload(
     return std::pair{std::move(efi_bytes), std::move(ini_bytes)};
 }
 
+struct RegHiveGuard {
+    std::filesystem::path reg_exe;
+    std::string mount_key;
+    bool loaded{false};
+
+    ~RegHiveGuard() {
+        if (loaded && !reg_exe.empty() && !mount_key.empty()) {
+            (void)run_tool({reg_exe.string(), "unload", mount_key});
+        }
+    }
+};
+
+std::expected<void, std::string> configure_winpe_system_hive_for_u7gop(
+    const std::filesystem::path& system_hive_path) {
+    const std::array<std::string_view, 1> kRegCands{"reg.exe"};
+    auto reg_exe = find_tool(std::nullopt, kRegCands);
+    if (!reg_exe) {
+        return std::unexpected(
+            "reg.exe not found (registering u7gop.sys into WinPE boot.wim requires Windows reg.exe)");
+    }
+
+    const std::string mount_key = "HKLM\\U7WIMPE_SYS";
+    if (auto r = run_tool({reg_exe->string(), "load", mount_key, format_path_for(*reg_exe, system_hive_path)});
+        !r) {
+        return std::unexpected(
+            "Failed to load offline WinPE SYSTEM hive via reg.exe (Administrator privileges required for --u7gop-sys in full mode): " +
+            r.error());
+    }
+
+    RegHiveGuard guard{*reg_exe, mount_key, true};
+    const std::string cs = mount_key + "\\ControlSet001";
+    const std::string vid_guid = "{23A77BF7-ED96-40EC-AF06-9B1F4867732A}";
+
+    auto reg_add = [&](std::string key, std::string val, std::string type, std::string data)
+        -> std::expected<void, std::string> {
+        auto r = run_tool({reg_exe->string(), "add", std::move(key), "/v", std::move(val),
+                           "/t", std::move(type), "/d", std::move(data), "/f"});
+        if (!r) return std::unexpected(r.error());
+        return {};
+    };
+
+    // Promote Hyper-V VMBus & StorVSC to boot-start (Start=0) if present in WinPE hive
+    if (run_tool({reg_exe->string(), "query", cs + "\\Services\\vmbus"}).has_value()) {
+        if (auto r = reg_add(cs + "\\Services\\vmbus", "Start", "REG_DWORD", "0"); !r) return r;
+    }
+    if (run_tool({reg_exe->string(), "query", cs + "\\Services\\storvsc"}).has_value()) {
+        if (auto r = reg_add(cs + "\\Services\\storvsc", "Start", "REG_DWORD", "0"); !r) return r;
+    }
+
+    // Register u7gop.sys (reads ACPI "U7FB" cleanly; returns ERROR_DEV_NOT_EXIST when FakeVESA/BIOS is used!)
+    if (auto r = reg_add(cs + "\\Services\\u7gop", "Type", "REG_DWORD", "1"); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop", "Start", "REG_DWORD", "0"); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop", "ErrorControl", "REG_DWORD", "0"); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop", "Group", "REG_SZ", "Video Init"); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop", "ImagePath", "REG_EXPAND_SZ",
+                         "\\SystemRoot\\System32\\drivers\\u7gop.sys"); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "VgaCompatible", "REG_DWORD", "1"); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "VideoID", "REG_SZ", vid_guid); !r) return r;
+    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "VgaCompatible", "REG_DWORD", "1"); !r) return r;
+    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "Attach.ToDesktop", "REG_DWORD", "1"); !r) return r;
+    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
+
+    // Explicitly unload and verify rc == 0 so hive is 100% cleanly flushed
+    if (auto r = run_tool({reg_exe->string(), "unload", mount_key}); !r) {
+        return std::unexpected("Failed to cleanly unload offline WinPE SYSTEM hive: " + r.error());
+    }
+    guard.loaded = false;
+    return {};
+}
+
+std::expected<void, std::string> enable_iso_bcd_testsigning(const std::filesystem::path& bcd_path) {
+    const std::array<std::string_view, 1> kBcdCands{"bcdedit.exe"};
+    auto bcd_exe = find_tool(std::nullopt, kBcdCands);
+    if (!bcd_exe) {
+        return std::unexpected("bcdedit.exe not found (required for --u7gop-sys WinPE UEFI BCD testsigning)");
+    }
+    if (auto r = run_tool({bcd_exe->string(), "/store", format_path_for(*bcd_exe, bcd_path),
+                           "/set", "{default}", "testsigning", "on"}); !r) {
+        return std::unexpected("Failed enabling testsigning on ISO UEFI BCD: " + r.error());
+    }
+    return {};
+}
+
 std::string mode_to_string(IntegrationMode m) noexcept {
     return (m == IntegrationMode::Full) ? "full" : "stage1-only";
 }
@@ -311,22 +398,38 @@ std::expected<JsonValue, std::string> patch_fat12_efisys(
     if (!img) {
         return std::unexpected(img.error());
     }
-    auto orig_boot = img->read_file("EFI/BOOT/BOOTX64.EFI");
-    if (!orig_boot) {
-        return std::unexpected(orig_boot.error());
-    }
-    auto orig_info = inspect_pe_efi(*orig_boot);
-    if (!orig_info) {
-        return std::unexpected(orig_info.error());
-    }
-    if (!orig_info->is_uefiseven_chainload_compatible()) {
-        return std::unexpected(std::format(
-            "{} EFI/BOOT/BOOTX64.EFI failed UefiSeven CheckBootMgrGuid (subsys={}, guid_aligned8={})",
-            efisys_path.filename().string(), orig_info->subsystem, orig_info->bootmgr_guid_aligned8));
-    }
-
-    if (auto r = img->rename_file("EFI/BOOT", "BOOTX64.EFI", "BOOTX64.ORIGINAL.EFI"); !r) {
-        return std::unexpected(r.error());
+    // Support both fresh Win7 ISOs and idempotent upgrades of previously integrated ISOs:
+    // if BOOTX64.ORIGINAL.EFI already exists and is a valid Microsoft Win7 bootmgfw, preserve it!
+    std::vector<std::uint8_t> orig_boot_bytes;
+    PeEfiInfo orig_info{};
+    if (auto existing_orig = img->read_file("EFI/BOOT/BOOTX64.ORIGINAL.EFI"); existing_orig.has_value()) {
+        auto info = inspect_pe_efi(*existing_orig);
+        if (!info || !info->is_uefiseven_chainload_compatible()) {
+            return std::unexpected(std::format(
+                "{} existing EFI/BOOT/BOOTX64.ORIGINAL.EFI failed CheckBootMgrGuid",
+                efisys_path.filename().string()));
+        }
+        orig_boot_bytes = std::move(*existing_orig);
+        orig_info = *info;
+    } else {
+        auto orig_boot = img->read_file("EFI/BOOT/BOOTX64.EFI");
+        if (!orig_boot) {
+            return std::unexpected(orig_boot.error());
+        }
+        auto info = inspect_pe_efi(*orig_boot);
+        if (!info) {
+            return std::unexpected(info.error());
+        }
+        if (!info->is_uefiseven_chainload_compatible()) {
+            return std::unexpected(std::format(
+                "{} EFI/BOOT/BOOTX64.EFI failed UefiSeven CheckBootMgrGuid (subsys={}, guid_aligned8={})",
+                efisys_path.filename().string(), info->subsystem, info->bootmgr_guid_aligned8));
+        }
+        orig_boot_bytes = std::move(*orig_boot);
+        orig_info = *info;
+        if (auto r = img->rename_file("EFI/BOOT", "BOOTX64.EFI", "BOOTX64.ORIGINAL.EFI"); !r) {
+            return std::unexpected(r.error());
+        }
     }
     if (auto r = img->write_file("EFI/BOOT/BOOTX64.EFI", u7_efi, mtime); !r) {
         return std::unexpected(r.error());
@@ -358,7 +461,7 @@ std::expected<JsonValue, std::string> patch_fat12_efisys(
     if (!chk_u7 || !std::ranges::equal(*chk_u7, u7_efi)) {
         return std::unexpected("Round-trip verification mismatch on EFI/BOOT/BOOTX64.EFI");
     }
-    if (!chk_orig || !std::ranges::equal(*chk_orig, *orig_boot)) {
+    if (!chk_orig || !std::ranges::equal(*chk_orig, orig_boot_bytes)) {
         return std::unexpected("Round-trip verification mismatch on EFI/BOOT/BOOTX64.ORIGINAL.EFI");
     }
     if (u7_ini.has_value()) {
@@ -378,10 +481,10 @@ std::expected<JsonValue, std::string> patch_fat12_efisys(
     rep.set("sha256", sha256_hex(*patched_bytes));
     rep.set("label", verify_img->label());
     rep.set("free_bytes", static_cast<std::uint64_t>(verify_img->free_bytes()));
-    rep.set("original_bootx64_sha256", orig_info->sha256);
-    rep.set("original_bootx64_size", static_cast<std::uint64_t>(orig_info->size));
-    if (orig_info->bootmgr_guid_offset.has_value()) {
-        rep.set("original_guid_offset", static_cast<std::uint64_t>(*orig_info->bootmgr_guid_offset));
+    rep.set("original_bootx64_sha256", orig_info.sha256);
+    rep.set("original_bootx64_size", static_cast<std::uint64_t>(orig_info.size));
+    if (orig_info.bootmgr_guid_offset.has_value()) {
+        rep.set("original_guid_offset", static_cast<std::uint64_t>(*orig_info.bootmgr_guid_offset));
     } else {
         rep.set("original_guid_offset", nullptr);
     }
@@ -679,6 +782,27 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
     const std::optional<std::span<const std::uint8_t>> u7_ini_span =
         u7_ini.has_value() ? std::optional<std::span<const std::uint8_t>>(*u7_ini) : std::nullopt;
 
+    std::optional<std::vector<std::uint8_t>> u7gop_sys_bytes;
+    if (opts.u7gop_sys.has_value()) {
+        auto r = read_file_bytes(*opts.u7gop_sys);
+        if (!r) {
+            return std::unexpected("Failed reading --u7gop-sys: " + r.error());
+        }
+        auto pe = inspect_pe_efi(*r);
+        if (!pe || pe->machine != 0x8664U || pe->opt_magic != 0x020BU || pe->subsystem != 1U) {
+            return std::unexpected("Invalid --u7gop-sys: expected PE32+ x64 NATIVE driver (subsystem=1)");
+        }
+        u7gop_sys_bytes = std::move(*r);
+    }
+    std::optional<std::vector<std::uint8_t>> u7gop_cer_bytes;
+    if (opts.u7gop_cer.has_value()) {
+        auto r = read_file_bytes(*opts.u7gop_cer);
+        if (!r) {
+            return std::unexpected("Failed reading --u7gop-cer: " + r.error());
+        }
+        u7gop_cer_bytes = std::move(*r);
+    }
+
     const auto iso_dir = work_root / "iso";
     std::filesystem::create_directories(iso_dir, ec);
 
@@ -749,22 +873,35 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
     }
 
     const std::array<std::string_view, 3> p_usb_boot{"efi", "boot", "bootx64.efi"};
+    const std::array<std::string_view, 3> p_usb_orig{"efi", "boot", "bootx64.original.efi"};
     auto usb_boot = find_case_insensitive(iso_dir, p_usb_boot);
     if (!usb_boot.has_value()) {
         return std::unexpected("efi/Boot/bootx64.efi not found in ISO");
     }
-    auto usb_orig_bytes = read_file_bytes(*usb_boot);
-    if (!usb_orig_bytes) {
-        return std::unexpected(usb_orig_bytes.error());
-    }
-    auto usb_orig_info = inspect_pe_efi(*usb_orig_bytes);
-    if (!usb_orig_info || !usb_orig_info->is_uefiseven_chainload_compatible()) {
-        return std::unexpected("efi/Boot/bootx64.efi failed UefiSeven CheckBootMgrGuid");
-    }
-    const auto usb_orig_dst = usb_boot->parent_path() / "bootx64.original.efi";
-    std::filesystem::rename(*usb_boot, usb_orig_dst, ec);
-    if (ec) {
-        return std::unexpected("Failed renaming efi/Boot/bootx64.efi: " + ec.message());
+    if (auto usb_existing_orig = find_case_insensitive(iso_dir, p_usb_orig); usb_existing_orig.has_value()) {
+        auto orig_bytes = read_file_bytes(*usb_existing_orig);
+        if (!orig_bytes) {
+            return std::unexpected(orig_bytes.error());
+        }
+        auto orig_info = inspect_pe_efi(*orig_bytes);
+        if (!orig_info || !orig_info->is_uefiseven_chainload_compatible()) {
+            return std::unexpected("Existing efi/Boot/bootx64.original.efi failed CheckBootMgrGuid");
+        }
+        std::cout << "      Existing bootx64.original.efi detected; upgrading loader in place\n";
+    } else {
+        auto usb_orig_bytes = read_file_bytes(*usb_boot);
+        if (!usb_orig_bytes) {
+            return std::unexpected(usb_orig_bytes.error());
+        }
+        auto usb_orig_info = inspect_pe_efi(*usb_orig_bytes);
+        if (!usb_orig_info || !usb_orig_info->is_uefiseven_chainload_compatible()) {
+            return std::unexpected("efi/Boot/bootx64.efi failed UefiSeven CheckBootMgrGuid");
+        }
+        const auto usb_orig_dst = usb_boot->parent_path() / "bootx64.original.efi";
+        std::filesystem::rename(*usb_boot, usb_orig_dst, ec);
+        if (ec) {
+            return std::unexpected("Failed renaming efi/Boot/bootx64.efi: " + ec.message());
+        }
     }
     if (auto w = write_file_bytes(*usb_boot, u7_efi); !w) {
         return std::unexpected(w.error());
@@ -783,6 +920,16 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
         }
         if (u7_ini.has_value()) {
             if (auto w = write_file_bytes(rec_dir / "UefiSeven.ini", *u7_ini); !w) {
+                return std::unexpected(w.error());
+            }
+        }
+        if (u7gop_sys_bytes.has_value()) {
+            if (auto w = write_file_bytes(rec_dir / "u7gop.sys", *u7gop_sys_bytes); !w) {
+                return std::unexpected(w.error());
+            }
+        }
+        if (u7gop_cer_bytes.has_value()) {
+            if (auto w = write_file_bytes(rec_dir / "u7gop.cer", *u7gop_cer_bytes); !w) {
                 return std::unexpected(w.error());
             }
         }
@@ -834,6 +981,16 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
                 return std::unexpected(w.error());
             }
         }
+        if (u7gop_sys_bytes.has_value()) {
+            if (auto w = write_file_bytes(s2_u7 / "u7gop.sys", *u7gop_sys_bytes); !w) {
+                return std::unexpected(w.error());
+            }
+        }
+        if (u7gop_cer_bytes.has_value()) {
+            if (auto w = write_file_bytes(s2_u7 / "u7gop.cer", *u7gop_cer_bytes); !w) {
+                return std::unexpected(w.error());
+            }
+        }
 
         // Freeze timestamps on all staged files & empty target directory before WIM injection.
         // Inject one item per `wimlib-imagex update` call in canonical order so
@@ -846,6 +1003,46 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
         };
         if (u7_ini.has_value()) {
             wim_items.emplace_back(s2_u7 / "UefiSeven.ini", "\\Windows\\System32\\UefiSeven\\UefiSeven.ini");
+        }
+        if (u7gop_sys_bytes.has_value()) {
+            wim_items.emplace_back(s2_u7 / "u7gop.sys", "\\Windows\\System32\\UefiSeven\\u7gop.sys");
+            wim_items.emplace_back(s2_u7 / "u7gop.sys", "\\Windows\\System32\\drivers\\u7gop.sys");
+
+            // Extract WinPE Index 2 SYSTEM hive, register u7gop.sys + boot-start VMBus/StorVSC, and re-inject
+            const auto hive_dir = work_root / "winpe_hive";
+            std::filesystem::create_directories(hive_dir, ec);
+            if (auto r = run_tool({
+                    wimlib->string(),
+                    "extract",
+                    format_path_for(*wimlib, *boot_wim),
+                    "2",
+                    "\\Windows\\System32\\config\\SYSTEM",
+                    "--dest-dir=" + format_path_for(*wimlib, hive_dir),
+                    "--no-acls",
+                }, wimlib->parent_path()); !r) {
+                return std::unexpected("Failed extracting WinPE SYSTEM hive from boot.wim: " + r.error());
+            }
+            const auto hive_file = hive_dir / "SYSTEM";
+            if (!std::filesystem::is_regular_file(hive_file, ec)) {
+                return std::unexpected("Extracted WinPE SYSTEM hive not found at " + hive_file.string());
+            }
+            std::cout << "      Registering u7gop.sys (ACPI U7FB) + Hyper-V Gen 2 boot-start in WinPE SYSTEM hive\n";
+            if (auto r = configure_winpe_system_hive_for_u7gop(hive_file); !r) {
+                return std::unexpected(r.error());
+            }
+            wim_items.emplace_back(hive_file, "\\Windows\\System32\\config\\SYSTEM");
+
+            // Enable testsigning on ISO's UEFI BCD so WinPE winload.efi loads test-signed u7gop.sys on Gen 2
+            const std::array<std::string_view, 4> p_bcd{"efi", "microsoft", "boot", "bcd"};
+            if (auto iso_bcd = find_case_insensitive(iso_dir, p_bcd); iso_bcd.has_value()) {
+                std::cout << "      Enabling testsigning on ISO efi/microsoft/boot/bcd for WinPE u7gop.sys\n";
+                if (auto r = enable_iso_bcd_testsigning(*iso_bcd); !r) {
+                    return std::unexpected(r.error());
+                }
+            }
+        }
+        if (u7gop_cer_bytes.has_value()) {
+            wim_items.emplace_back(s2_u7 / "u7gop.cer", "\\Windows\\System32\\UefiSeven\\u7gop.cer");
         }
         for (const auto& [src_path, dst_wim_path] : wim_items) {
             if (auto t = set_path_timestamps_utc(src_path, fixed_ft); !t) {
@@ -943,7 +1140,7 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
     }
 
     JsonValue manifest = JsonValue::object();
-    manifest.set("tool", "uefiseven-iso-integrator");
+    manifest.set("tool", "uefiseven-next");
     manifest.set("version", kVersion);
     manifest.set("mode", mode_to_string(opts.mode));
     manifest.set("ini_preset", opts.ini_file.has_value() ? "custom" : preset_to_string(opts.ini_preset));
@@ -951,6 +1148,11 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
     manifest.set("timestamp_utc", opts.timestamp_utc.to_iso8601_utc());
     manifest.set("input_iso", input_iso.string());
     manifest.set("uefiseven_efi_sha256", sha256_hex(u7_efi));
+    if (u7gop_sys_bytes.has_value()) {
+        manifest.set("u7gop_sys_sha256", sha256_hex(*u7gop_sys_bytes));
+    } else {
+        manifest.set("u7gop_sys_sha256", nullptr);
+    }
     if (u7_ini.has_value()) {
         manifest.set("uefiseven_ini_sha256", sha256_hex(*u7_ini));
     } else {

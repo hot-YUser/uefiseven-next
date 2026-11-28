@@ -388,6 +388,16 @@ Function TryPatchESP(diskNum, partNum, detOut, u7Efi, u7Ini, checkNow, maxAgeSec
                         LogMsg "SUCCESS: Populated fallback " & fbEfi & " for NVRAM-less UEFI boot."
                     End If
 
+                    ' UefiSeven-Next: deploy u7gop.sys + Gen 2 services ONLY when GOP driver or VMBus is active
+                    ' (Leaves bare-metal/VMware FakeVESA systems 100% signed with testsigning OFF!)
+                    If fso.FileExists(u7Dir & "\u7gop.sys") Then
+                        If IsUefiGopOrHyperVActive() Then
+                            DeployUefiSevenNextTargetOS rootPath, bcdPath, u7Dir
+                        Else
+                            LogMsg "Native/FakeVESA display active; skipping u7gop.sys and testsigning for clean signed boot."
+                        End If
+                    End If
+
                     ' Persist audit log to ESP
                     Err.Clear
                     fso.CopyFile logPath, msBootDir & "\UefiSeven_AutoInstall.log", True
@@ -409,6 +419,88 @@ Function TryPatchESP(diskNum, partNum, detOut, u7Efi, u7Ini, checkNow, maxAgeSec
         LogMsg "Removed temporary drive letter " & ltr & ":"
     End If
 End Function
+
+Function IsUefiGopOrHyperVActive()
+    IsUefiGopOrHyperVActive = False
+    On Error Resume Next
+    Dim v0, v1, hvCnt
+    v0 = sh.RegRead("HKLM\HARDWARE\DEVICEMAP\VIDEO\Device\Video0")
+    If InStr(1, CStr(v0), "\Services\u7gop\", vbTextCompare) > 0 Then
+        IsUefiGopOrHyperVActive = True
+        Exit Function
+    End If
+    v1 = sh.RegRead("HKLM\HARDWARE\DEVICEMAP\VIDEO\Device\Video1")
+    If InStr(1, CStr(v1), "\Services\u7gop\", vbTextCompare) > 0 Then
+        IsUefiGopOrHyperVActive = True
+        Exit Function
+    End If
+    hvCnt = sh.RegRead("HKLM\SYSTEM\CurrentControlSet\Services\vmbus\Enum\Count")
+    If Err.Number = 0 And CLng(hvCnt) > 0 Then
+        IsUefiGopOrHyperVActive = True
+    End If
+    On Error GoTo 0
+End Function
+
+Sub DeployUefiSevenNextTargetOS(espRoot, bcdPath, u7Dir)
+    On Error Resume Next
+    LogMsg "UefiSeven-Next GOP/Gen2 mode active; configuring target OS and BCD..."
+    Dim bcdCmd, rc
+    bcdCmd = """" & sysRoot & "\System32\bcdedit.exe"" /store """ & bcdPath & """ /set {default} testsigning on"
+    rc = sh.Run(bcdCmd, 0, True)
+    LogMsg "bcdedit testsigning on rc=" & rc
+
+    Dim d, drvPath, winRoot, sysHive, regExe, vidGuid
+    regExe = """" & sysRoot & "\System32\reg.exe"""
+    vidGuid = "{23A77BF7-ED96-40EC-AF06-9B1F4867732A}"
+    For Each d In fso.Drives
+        If d.IsReady And d.DriveType = 2 Then
+            drvPath = d.DriveLetter & ":"
+            If UCase(drvPath) <> UCase(sysDrive) And UCase(drvPath) <> UCase(espRoot) Then
+                winRoot = drvPath & "\Windows"
+                sysHive = winRoot & "\System32\config\SYSTEM"
+                If fso.FileExists(sysHive) And fso.FileExists(winRoot & "\System32\winload.efi") Then
+                    LogMsg "Target Windows 7 OS detected at " & winRoot
+                    fso.CopyFile u7Dir & "\u7gop.sys", winRoot & "\System32\drivers\u7gop.sys", True
+                    rc = sh.Run(regExe & " load HKLM\U7OFFSYS """ & sysHive & """", 0, True)
+                    If rc = 0 Then
+                        ' Set Hyper-V VMBus + StorVSC to boot-start (Start=0) if present in target image
+                        If sh.Run(regExe & " query HKLM\U7OFFSYS\ControlSet001\Services\vmbus", 0, True) = 0 Then
+                            sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\vmbus /v Start /t REG_DWORD /d 0 /f", 0, True
+                            ' Disable legacy 16-bpp SynthVid on Gen 2 so u7gop.sys renders 32-bpp True Color cleanly
+                            If sh.Run(regExe & " query HKLM\U7OFFSYS\ControlSet001\Services\SynthVid", 0, True) = 0 Then
+                                sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\SynthVid /v Start /t REG_DWORD /d 4 /f", 0, True
+                            End If
+                        End If
+                        If sh.Run(regExe & " query HKLM\U7OFFSYS\ControlSet001\Services\storvsc", 0, True) = 0 Then
+                            sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\storvsc /v Start /t REG_DWORD /d 0 /f", 0, True
+                        End If
+                        ' Register u7gop.sys as primary 32-bpp UEFI GOP video miniport (VgaCompatible=0 for desktop!)
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop /v Type /t REG_DWORD /d 1 /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop /v Start /t REG_DWORD /d 0 /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop /v ErrorControl /t REG_DWORD /d 0 /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop /v Group /t REG_SZ /d ""Video Init"" /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop /v ImagePath /t REG_EXPAND_SZ /d \SystemRoot\System32\drivers\u7gop.sys /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop\Device0 /v InstalledDisplayDrivers /t REG_MULTI_SZ /d framebuf /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop\Device0 /v VgaCompatible /t REG_DWORD /d 0 /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop\Device0 /v Attach.ToDesktop /t REG_DWORD /d 1 /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop\Video /v Service /t REG_SZ /d u7gop /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop\Video /v VideoID /t REG_SZ /d " & vidGuid & " /f", 0, True
+                        sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7gop\Video /v InstalledDisplayDrivers /t REG_MULTI_SZ /d framebuf /f", 0, True
+                        sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\Video\" & vidGuid & "\0000"" /v InstalledDisplayDrivers /t REG_MULTI_SZ /d framebuf /f", 0, True
+                        sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\Video\" & vidGuid & "\0000"" /v VgaCompatible /t REG_DWORD /d 0 /f", 0, True
+                        sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\Video\" & vidGuid & "\0000"" /v Attach.ToDesktop /t REG_DWORD /d 1 /f", 0, True
+                        sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\Video\" & vidGuid & "\Video"" /v Service /t REG_SZ /d u7gop /f", 0, True
+                        sh.Run regExe & " unload HKLM\U7OFFSYS", 0, True
+                        LogMsg "SUCCESS: Registered u7gop.sys (VgaCompatible=0) and Hyper-V Gen 2 boot-start services on " & winRoot
+                    Else
+                        LogMsg "WARN: Failed to load offline SYSTEM hive " & sysHive & " (rc=" & rc & ")"
+                    End If
+                End If
+            End If
+        End If
+    Next
+    On Error GoTo 0
+End Sub
 
 Sub RunSelfTest()
     Dim dpDiskZh, dpPartZh, dpDetNoLtrZh, dpDetWithLtrEn, r1, r2, l1, l2
