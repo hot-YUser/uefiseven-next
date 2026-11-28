@@ -101,7 +101,7 @@ UEFI 韌體規範將平台分為兩類關鍵差異：
 
 ## 5. 為什麼 UefiSeven 與原廠 Secure Boot 互斥？
 
-在 `uefiseven-iso-integrator` 的啟動鏈中：
+在 `UefiSeven-Next` 的啟動鏈中：
 
 ```text
 UEFI Firmware ──► UefiSeven (BOOTX64.EFI / bootmgfw.efi) ──► Microsoft bootmgfw.original.efi ──► winload.efi
@@ -137,7 +137,7 @@ UEFI Firmware ──► UefiSeven (BOOTX64.EFI / bootmgfw.efi) ──► Microso
 
 1. **不要被「KB5017361 讓 Win7 支援 Secure Boot、不再需要 UefiSeven」的標題誤導**——它只是 2019–2022 年微軟改用 `PCA 2011`（SHA-256）簽署 ESU 更新檔的副產品，並未為 Windows 7 實作 Secure Boot 信任鏈，也完全沒有解決 UEFI Class 3 的 `vga.sys` / `INT 10h` 卡死問題。
 2. 在 2026 年的現代硬體上，隨著 `PCA 2011` 憑證到期與 BlackLotus DBX 吊銷普及，依賴原廠 Secure Boot 啟動 Windows 7 只會越來越不可靠。
-3. 本專案（`uefiseven-iso-integrator`）維持明確且唯一的標準前提：**部署於 UEFI Class 3 硬體時，必須關閉 UEFI Secure Boot**（除非進階使用者自行匯入自訂 Secure Boot 金鑰並自行簽署所有 EFI 元件）。
+3. 本專案（`UefiSeven-Next`）維持明確且唯一的標準前提：**部署於 UEFI Class 3 硬體時，必須關閉 UEFI Secure Boot**（除非進階使用者自行匯入自訂 Secure Boot 金鑰並自行簽署所有 EFI 元件）。
 
 ---
 

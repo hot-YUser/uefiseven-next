@@ -1,6 +1,6 @@
 # UefiSeven-Next
 
-[![CI](https://github.com/hot-YUser/uefiseven-iso-integrator/actions/workflows/ci.yml/badge.svg)](https://github.com/hot-YUser/uefiseven-iso-integrator/actions/workflows/ci.yml)
+[![CI](https://github.com/hot-YUser/uefiseven-next/actions/workflows/ci.yml/badge.svg)](https://github.com/hot-YUser/uefiseven-next/actions/workflows/ci.yml)
 ![C11 / C++23](https://img.shields.io/badge/C11%20%7C%20C%2B%2B23-00599C?logo=cplusplus&logoColor=white)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
