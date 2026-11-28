@@ -1,0 +1,7 @@
+LIBRARY VIDEOPRT.SYS
+EXPORTS
+    VideoPortInitialize
+    VideoPortMapMemory
+    VideoPortUnmapMemory
+    VideoPortZeroMemory
+    VideoPortSetRegistryParameters
