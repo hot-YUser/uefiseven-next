@@ -20,6 +20,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
       - name: Configure (MSVC x64 - Full UefiSeven-Next Suite, static CRT)
         run: cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
 

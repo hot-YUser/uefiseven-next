@@ -12,7 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Configure (MSVC x64 - UefiSeven-Next EFI + u7gop.sys + C++23 ISO Integrator)
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure (MSVC x64 - UefiSeven-Next EFI + u7gop.sys + C++23 CLI Suite)
         run: cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
 
       - name: Build
