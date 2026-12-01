@@ -5,6 +5,7 @@ void u7_config_defaults(U7_CONFIG* cfg) {
     cfg->verbose = 0;
     cfg->skiperrors = 1;
     cfg->force_fakevesa = 0;
+    cfg->force_u7fb = 0;
     cfg->gop_acpi_table = 1;
     cfg->hyperv_patches = 1;
     cfg->smp_patch = 1;
@@ -78,6 +79,8 @@ static void parse_ini_buffer(const char* buf, size_t len, U7_CONFIG* cfg) {
         } else if (key_eq(k, klen, "forcefallback") || key_eq(k, klen, "force_fakevesa") ||
                    key_eq(k, klen, "fakevesa")) {
             cfg->force_fakevesa = parse_bool_val(v, vlen);
+        } else if (key_eq(k, klen, "force_u7fb") || key_eq(k, klen, "force_gop")) {
+            cfg->force_u7fb = parse_bool_val(v, vlen);
         } else if (key_eq(k, klen, "gop_acpi") || key_eq(k, klen, "u7fb")) {
             cfg->gop_acpi_table = parse_bool_val(v, vlen);
         } else if (key_eq(k, klen, "hyperv_patches")) {

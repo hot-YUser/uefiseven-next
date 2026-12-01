@@ -46,7 +46,7 @@ EFI_STATUS EFIAPI dxe_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
     u7_config_defaults(&g_cfg);
     u7_memset(&g_gop, 0, sizeof(g_gop));
     g_in_hyperv = u7_detect_hyperv_cpuid();
-    u7_capture_gop(g_bs, &g_gop);
+    u7_capture_gop(g_st, &g_gop);
 
     u7_bootpatch_init(SystemTable);
     u7_bootpatch_configure(&g_cfg, g_in_hyperv);

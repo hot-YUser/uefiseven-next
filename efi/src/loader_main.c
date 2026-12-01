@@ -64,6 +64,18 @@ static void report_fatal(EFI_SYSTEM_TABLE* st, const U7_CONFIG* cfg, const CHAR1
 EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable) {
     EFI_BOOT_SERVICES* bs = SystemTable->BootServices;
 
+    // 0. Detect hypervisor first; on bare-metal/non-Hyper-V, claim Page 0 (real-mode IVT 0x00000000)
+    //    before any UEFI pool/page allocations can take it (exact manatails/uefiseven 1.30 behavior).
+    const BOOLEAN in_hv = u7_detect_hyperv_cpuid();
+    BOOLEAN ivt_claimed = 0;
+    if (!in_hv && bs && bs->FreePages && bs->AllocatePages) {
+        bs->FreePages(0ULL, 1);
+        EFI_PHYSICAL_ADDRESS ivt_addr = 0ULL;
+        if (!EFI_ERROR(bs->AllocatePages(AllocateAddress, EfiBootServicesCode, 1, &ivt_addr))) {
+            ivt_claimed = 1;
+        }
+    }
+
     // 1. Inspect own LoadedImage and read UefiSeven.ini (silent by default unless verbose=1)
     EFI_LOADED_IMAGE_PROTOCOL* self_li = NULL;
     EFI_STATUS st = bs->HandleProtocol(ImageHandle, &gEfiLoadedImageProtocolGuid, (void**)&self_li);
@@ -75,15 +87,14 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
 
     if (cfg.verbose && SystemTable->ConOut && SystemTable->ConOut->ClearScreen) {
         SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
-        u7_puts(SystemTable, u"UefiSeven-Next v3.0.1 (Pure UEFI x64 Windows 7 Loader)\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v3.0.2 (Pure UEFI x64 Windows 7 Loader)\r\n");
         u7_puts(SystemTable, cfg.loaded_from_ini ? u"[CONF] Loaded UefiSeven.ini\r\n"
                                                  : u"[CONF] Using built-in defaults\r\n");
     }
 
-    // 2. Detect platform & live UEFI GOP framebuffer
-    const BOOLEAN in_hv = u7_detect_hyperv_cpuid();
+    // 2. Capture active UEFI GOP framebuffer (prefers ConsoleOutHandle on multi-GPU systems)
     U7_GOP_INFO gop;
-    u7_capture_gop(bs, &gop);
+    u7_capture_gop(SystemTable, &gop);
 
     if (cfg.verbose) {
         u7_puts(SystemTable, in_hv ? u"[PLAT] Microsoft Hyper-V Gen 2 detected\r\n"
@@ -93,16 +104,40 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
             u7_put_hex64(SystemTable, gop.fb_base);
             u7_puts(SystemTable, u" Size=");
             u7_put_hex64(SystemTable, gop.fb_size);
+            u7_puts(SystemTable, u" W=");
+            u7_put_hex32(SystemTable, gop.width);
+            u7_puts(SystemTable, u" H=");
+            u7_put_hex32(SystemTable, gop.height);
+            u7_puts(SystemTable, u" PPSL=");
+            u7_put_hex32(SystemTable, gop.pixels_per_scanline);
             u7_puts(SystemTable, u"\r\n");
         }
     }
 
-    // 3. Dual display engine: FakeVESA INT 10h on unlockable C0000, clean ACPI U7FB GOP fallback otherwise
-    const U7_DISPLAY_STRATEGY disp = u7_setup_display_strategy(SystemTable, &cfg, &gop, in_hv);
+    // 3. Dual display engine:
+    //    - Bare-metal unlockable 0xC0000 + FB<4G: 1024x768 GOP + VBE 3.0 INT 10h FakeVESA
+    //    - Hyper-V Gen 2 / locked 0xC0000 / FB>=4G: clean 64-bit ACPI U7FB GOP handoff for u7gop.sys
+    const U7_DISPLAY_STRATEGY disp = u7_setup_display_strategy(SystemTable, &cfg, &gop, in_hv, ivt_claimed);
     if (cfg.verbose) {
+        u7_puts(SystemTable, u"UefiSeven-Next v3.0.2\r\n");
+        u7_puts(SystemTable, in_hv ? u"[PLAT] Microsoft Hyper-V Gen 2\r\n"
+                                   : u"[PLAT] Standard UEFI x64\r\n");
+        if (gop.valid) {
+            u7_puts(SystemTable, u"[GOP ] FB=");
+            u7_put_hex64(SystemTable, gop.fb_base);
+            u7_puts(SystemTable, u" W=");
+            u7_put_hex32(SystemTable, gop.width);
+            u7_puts(SystemTable, u" H=");
+            u7_put_hex32(SystemTable, gop.height);
+            u7_puts(SystemTable, u" PPSL=");
+            u7_put_hex32(SystemTable, gop.pixels_per_scanline);
+            u7_puts(SystemTable, u" PF=");
+            u7_put_hex32(SystemTable, gop.pixel_format);
+            u7_puts(SystemTable, u"\r\n");
+        }
         switch (disp) {
             case U7_DISPLAY_NATIVE_VBIOS:  u7_puts(SystemTable, u"[DISP] Native CSM VBIOS preserved\r\n"); break;
-            case U7_DISPLAY_FAKE_VESA:     u7_puts(SystemTable, u"[DISP] FakeVESA INT 10h installed at 0xC0000\r\n"); break;
+            case U7_DISPLAY_FAKE_VESA:     u7_puts(SystemTable, u"[DISP] FakeVESA INT 10h installed at C000:0200\r\n"); break;
             case U7_DISPLAY_UEFI_GOP_U7FB: u7_puts(SystemTable, u"[DISP] UEFI GOP handoff via ACPI U7FB table\r\n"); break;
             default:                       u7_puts(SystemTable, u"[DISP] No GOP available\r\n"); break;
         }

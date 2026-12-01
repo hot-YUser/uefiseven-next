@@ -87,6 +87,18 @@ struct _EFI_SIMPLE_FILE_SYSTEM_PROTOCOL {
     EFI_STATUS (EFIAPI *OpenVolume)(EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* This, EFI_FILE_PROTOCOL** Root);
 };
 
+typedef struct _EFI_LEGACY_REGION_PROTOCOL EFI_LEGACY_REGION_PROTOCOL;
+struct _EFI_LEGACY_REGION_PROTOCOL {
+    EFI_STATUS (EFIAPI *Decode)(EFI_LEGACY_REGION_PROTOCOL* This, uint32_t Start, uint32_t Length,
+                                BOOLEAN* On);
+    EFI_STATUS (EFIAPI *Lock)(EFI_LEGACY_REGION_PROTOCOL* This, uint32_t Start, uint32_t Length,
+                              uint32_t* Granularity);
+    EFI_STATUS (EFIAPI *BootLock)(EFI_LEGACY_REGION_PROTOCOL* This, uint32_t Start, uint32_t Length,
+                                  uint32_t* Granularity);
+    EFI_STATUS (EFIAPI *UnLock)(EFI_LEGACY_REGION_PROTOCOL* This, uint32_t Start, uint32_t Length,
+                                uint32_t* Granularity);
+};
+
 typedef struct _EFI_LEGACY_REGION2_PROTOCOL EFI_LEGACY_REGION2_PROTOCOL;
 struct _EFI_LEGACY_REGION2_PROTOCOL {
     EFI_STATUS (EFIAPI *Decode)(EFI_LEGACY_REGION2_PROTOCOL* This, uint32_t Start, uint32_t Length,
@@ -248,6 +260,9 @@ static const EFI_GUID gEfiSimpleFileSystemProtocolGuid = {
 static const EFI_GUID gEfiGraphicsOutputProtocolGuid = {
     0x9042A9DE, 0x23DC, 0x4A38, {0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A}
 };
+static const EFI_GUID gEfiLegacyRegionProtocolGuid = {
+    0x0FC9013A, 0x0568, 0x4BA9, {0x9B, 0x7E, 0xC9, 0xC3, 0x90, 0xA6, 0x60, 0x9B}
+};
 static const EFI_GUID gEfiLegacyRegion2ProtocolGuid = {
     0x70101EAF, 0x85DF, 0x440C, {0xB3, 0x56, 0x8E, 0xE3, 0x6F, 0xEF, 0x24, 0xF0}
 };
@@ -268,6 +283,7 @@ typedef struct {
     BOOLEAN verbose;           // default 0 (silent boot)
     BOOLEAN skiperrors;        // default 1 (unattended boot)
     BOOLEAN force_fakevesa;    // default 0 (auto: FakeVESA if C0000 unlockable & non-Hyper-V, else GOP U7FB)
+    BOOLEAN force_u7fb;        // default 0 (1 = skip FakeVESA and force ACPI U7FB GOP path for u7gop.sys)
     BOOLEAN gop_acpi_table;    // default 1 (emit read-only ACPI "U7FB" table for u7gop.sys)
     BOOLEAN hyperv_patches;    // default 1 (enable platform-gated Gen 2 patches ONLY when Hyper-V Gen 2 detected)
     BOOLEAN smp_patch;         // default 1 (fix HalStartNextProcessor [reg+0x467] for multi-vCPU Gen 2)

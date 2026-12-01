@@ -15,7 +15,7 @@
 
 namespace uefiseven_iso {
 
-inline constexpr std::string_view kVersion = "3.0.1";
+inline constexpr std::string_view kVersion = "3.0.2";
 inline constexpr std::string_view kDefaultTimestampUtc = "2021-10-04T00:00:00Z";
 inline constexpr std::string_view kOfficialUefiSeven130Url =
     "https://github.com/manatails/uefiseven/releases/download/1.30/UefiSeven_1.30.zip";
