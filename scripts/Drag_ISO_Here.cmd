@@ -1,14 +1,17 @@
 <# :
 @echo off
 setlocal
+set "U7_SCRIPT_PATH=%~f0"
 set "U7_SCRIPT_DIR=%~dp0"
 set "U7_INPUT_ISO=%~1"
 set "U7_EXTRA_ARG=%~2"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$c=[System.IO.File]::ReadAllText('%~f0'); Invoke-Expression $c"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$c=[System.IO.File]::ReadAllText($env:U7_SCRIPT_PATH); Invoke-Expression $c"
 set "RC=%errorlevel%"
 if /I not "%U7_EXTRA_ARG%"=="--no-pause" (
-    echo.
-    pause
+    if not "%RC%"=="99" (
+        echo.
+        pause
+    )
 )
 exit /b %RC%
 #>
@@ -197,6 +200,45 @@ function Ensure-Oscdimg {
     return $local
 }
 
+function Test-IsAdmin {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $pr = New-Object Security.Principal.WindowsPrincipal($id)
+    return $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Ensure-SignedU7Gop([string]$RawSysPath) {
+    $sig = Get-AuthenticodeSignature -FilePath $RawSysPath
+    if ($sig -and $sig.SignerCertificate) {
+        Write-Ok "Using pre-signed u7gop.sys ($($sig.SignerCertificate.Subject))"
+        return @{ Sys = $RawSysPath; Cer = $null }
+    }
+
+    $sigDir = Join-Path $ToolsDir "u7gop_signed"
+    New-Item -ItemType Directory -Path $sigDir -Force | Out-Null
+    $signedSys = Join-Path $sigDir "u7gop.sys"
+    $cerPath   = Join-Path $sigDir "u7gop.cer"
+
+    $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
+            Where-Object { $_.Subject -eq "CN=UefiSeven-Next Local Test Signing" } |
+            Select-Object -First 1
+    if (-not $cert) {
+        Write-Info "Creating local self-signed test certificate for u7gop.sys..."
+        $cert = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject "CN=UefiSeven-Next Local Test Signing" `
+            -CertStoreLocation "Cert:\CurrentUser\My" `
+            -NotAfter (Get-Date).AddYears(10)
+    }
+
+    Copy-Item -LiteralPath $RawSysPath -Destination $signedSys -Force
+    $res = Set-AuthenticodeSignature -FilePath $signedSys -Certificate $cert -HashAlgorithm SHA256
+    if (-not $res -or -not $res.SignerCertificate) {
+        throw "Failed to test-sign u7gop.sys locally (Status=$($res.Status))"
+    }
+    Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
+    Write-Ok "Auto test-signed u7gop.sys locally for Win7 testsigning ($signedSys)"
+    return @{ Sys = $signedSys; Cer = $cerPath }
+}
+
 try {
     Write-Host "========================================================================" -ForegroundColor White
     Write-Host " UefiSeven-Next - One-Click Auto ISO Integrator (Hyper-V Gen 2 + UEFI)" -ForegroundColor White
@@ -246,6 +288,33 @@ try {
     $NextGop = Join-Path $ScriptDir "u7gop.sys"
     $UseNext = (Test-Path $NextEfi) -and ($env:U7_CLASSIC -ne "1")
 
+    # Auto-elevate via UAC upfront when u7gop.sys will be registered into WinPE boot.wim SYSTEM hive
+    if ($UseNext -and (Test-Path $NextGop) -and (-not (Test-IsAdmin))) {
+        Write-Info "Administrator privileges are required to register u7gop.sys into WinPE boot.wim."
+        Write-Info "Requesting UAC elevation..."
+        $selfCmd = $env:U7_SCRIPT_PATH
+        if ([string]::IsNullOrWhiteSpace($selfCmd)) {
+            $selfCmd = Join-Path $ScriptDir "Drag_ISO_Here.cmd"
+        }
+        $cmdLine = '/c ""' + $selfCmd + '" "' + $InputIso + '"'
+        if (-not [string]::IsNullOrWhiteSpace($ExtraArg)) {
+            $cmdLine += ' "' + $ExtraArg + '"'
+        }
+        $cmdLine += '"'
+        try {
+            if ($ExtraArg -eq "--no-pause") {
+                $p = Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList $cmdLine -Verb RunAs -Wait -PassThru
+                exit $p.ExitCode
+            } else {
+                Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -ArgumentList $cmdLine -Verb RunAs | Out-Null
+                exit 99
+            }
+        }
+        catch {
+            throw "UAC elevation was canceled or failed. Run as Administrator to integrate u7gop.sys into WinPE (or set U7_CLASSIC=1 for non-admin classic mode)."
+        }
+    }
+
     if ($UseNext) {
         $OutIso = Join-Path $inDir "${inStem}_UefiSevenNext.iso"
         $OutMan = Join-Path $inDir "${inStem}_UefiSevenNext.manifest.json"
@@ -278,8 +347,12 @@ try {
         Write-Ok "Using bundled UefiSevenNext.efi (Hyper-V Gen 2 + Pure UEFI Class 3)"
         $cliArgs += @("--uefiseven-efi", $NextEfi)
         if (Test-Path $NextGop) {
-            Write-Ok "Staging bundled u7gop.sys (UEFI GOP Linear Framebuffer Video Miniport)"
-            $cliArgs += @("--u7gop-sys", $NextGop)
+            $signed = Ensure-SignedU7Gop -RawSysPath $NextGop
+            Write-Ok "Staging u7gop.sys (UEFI GOP Linear Framebuffer Video Miniport)"
+            $cliArgs += @("--u7gop-sys", $signed.Sys)
+            if ($signed.Cer) {
+                $cliArgs += @("--u7gop-cer", $signed.Cer)
+            }
         }
     } else {
         $u7Zip = Ensure-UefiSevenZip

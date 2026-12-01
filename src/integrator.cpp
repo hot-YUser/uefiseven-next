@@ -14,6 +14,10 @@
 #include <format>
 #include <iostream>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace uefiseven_iso {
 namespace {
 
@@ -144,6 +148,20 @@ load_uefiseven_payload(
 
     return std::pair{std::move(efi_bytes), std::move(ini_bytes)};
 }
+
+#ifdef _WIN32
+bool is_process_elevated() noexcept {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return false;
+    }
+    TOKEN_ELEVATION elev{};
+    DWORD ret_len = 0;
+    const BOOL ok = GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &ret_len);
+    CloseHandle(token);
+    return ok && elev.TokenIsElevated != 0;
+}
+#endif
 
 struct RegHiveGuard {
     std::filesystem::path reg_exe;
@@ -801,6 +819,17 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
             return std::unexpected("Failed reading --u7gop-cer: " + r.error());
         }
         u7gop_cer_bytes = std::move(*r);
+    }
+
+    if (u7gop_sys_bytes.has_value() && opts.mode == IntegrationMode::Full) {
+#ifdef _WIN32
+        if (!is_process_elevated()) {
+            return std::unexpected(
+                "Administrator privileges are required to register --u7gop-sys into WinPE boot.wim "
+                "(run from an elevated prompt, use Drag_ISO_Here.cmd which auto-elevates via UAC, "
+                "or omit --u7gop-sys / use --mode stage1-only).");
+        }
+#endif
     }
 
     const auto iso_dir = work_root / "iso";

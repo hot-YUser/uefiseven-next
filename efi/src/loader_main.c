@@ -75,7 +75,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
 
     if (cfg.verbose && SystemTable->ConOut && SystemTable->ConOut->ClearScreen) {
         SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
-        u7_puts(SystemTable, u"UefiSeven-Next v3.0.0 (Pure UEFI x64 Windows 7 Loader)\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v3.0.1 (Pure UEFI x64 Windows 7 Loader)\r\n");
         u7_puts(SystemTable, cfg.loaded_from_ini ? u"[CONF] Loaded UefiSeven.ini\r\n"
                                                  : u"[CONF] Using built-in defaults\r\n");
     }
