@@ -1,4 +1,4 @@
-# Technical Architecture — UefiSeven-Next v4.0.0
+# Technical Architecture — UefiSeven-Next v4.1.0
 
 This document details every firmware invariant, ACPI normalization, in-memory boot hook, display strategy, and WinPE 3.1 mechanism implemented in **UefiSeven-Next**.
 
@@ -21,7 +21,9 @@ Even beyond the absence of `0xC0000`/VGA, Hyper-V Gen 2 removes the 8259 PIC, 82
 | **2** | Infinite hang in `HalpScaleTimers` | ACPI `FADT` 32-bit `PM_TMR_BLK` / `PM1a_CNT_BLK` are `0` (values only in 64-bit `X_*` GAS) | Pure-RAM `FADT` copy backfilling 32-bit fields from 64-bit `X_*` GAS |
 | **3** | Missing VMBus / `BugCheck 0x7B` | Gen 2 `DSDT` defines `VMBS` with `_HID="MSFT1000"`, `_CID="VMBus"`; Win7 `acpi.sys` never prepends `ACPI\` to `_CID` | **Zero-size-change 27-byte AML swap** (`_HID ↔ _CID`) in `DSDT` copy — stock `acpi.sys` & `wvmbus.inf` bind all 14 VMBus devices natively |
 | **4** | `MiInitFailure=14`, `0xA5 (0x11, 6)`, `0x50` (SMP AP), `0x5D ('IBRS')` | Dynamic Memory policy in `ntoskrnl`, HW-reduced ACPI enable loop in `acpi.sys`, obsolete `[reg+0x467]` warm-reset vector in `hal.dll`, asymmetric ESU `IBRS` check | **Strictly platform-gated** 4-stage in-memory boot hook (`bootmgfw → bootmgr → winload!OslFwpKernelSetupPhase1`), leaving bare-metal/VMware 100% unhooked |
-| **5** | No display (no VGA, no Gen 1 PCI S3 for `VMBusVideoM.sys`) | Gen 2 exposes UEFI GOP linear framebuffer (`0xF8000000`) only | Read-only ACPI **`"U7FB"`** table + 5.6 KB read-only `u7gop.sys` miniport driving inbox `framebuf.dll` in 32-bit True Color |
+| **5** | No display (no VGA, no Gen 1 PCI S3 for `VMBusVideoM.sys`) | Gen 2 exposes UEFI GOP linear framebuffer (`0xF8000000`) only | Read-only ACPI **`"U7FB"`** table + freestanding `u7gop.sys` miniport driving inbox `framebuf.dll` in 32-bit True Color + UEFI GOP BSOD renderer |
+| **6** | No keyboard input on Hyper-V Gen 2 | Gen 2 drops PS/2 i8042 and exposes VMBus Synthetic Keyboard (`{f912ad6d-2b17-48ea-bd65-f927a61c7684}`), which Windows 7 predates (`hyperkbd.sys` arrived in Win8) | Clean-room freestanding WDM port driver **`u7kbd.sys`** (`drivers/hvkbd64/`, zero WDK/KMDF) binding directly to Win7 `vmbus.sys` channel interface `{73518b7b-7cc5-4631-9884-f8b31383e6d8}` underneath `kbdclass.sys` (supports both Set-1 scancodes and VMConnect Unicode clipboard typing) |
+| **7** | Guest shutdown immediately reboots instead of powering off | Two stacked causes: (a) Inbox `amdppm.sys`/`intelppm.sys` register `PpmPowerActionCallback` via `ZwPowerInformation(17)` in `DriverEntry` but never unregister it in `DriverUnload` when PnP unloads them on virtualized CPUs → `STOP 0xD1` (`EXECUTE` at unloaded `base+0x1CD0`) in `PopShutdownSystem`; (b) Win7 `hal!HalpPowerOff` lacks ACPI 5.0 `SLEEP_CONTROL_REG` + DSDT `\_S5` fallback on Gen 2 | (a) `u7kbd.sys` registers a dedicated unattached shutdown control device (only when Hyper-V Gen 2 keyboard is present) that clears `SystemPowerStateNotifyHandler` via `ZwPowerInformation(17, {NULL, NULL})` during `IoShutdownSystem(0)`; (b) `bootpatch.c` patches `hal!HalpPowerOff` with a 20-byte zero-XMM ACPI S5 stub using live DSDT `\_S5` `SLP_TYP` + FADT `PM1a_CNT_BLK` (`0x0404`) + `SLEEP_CONTROL_REG` (`0x0405`) |
 
 ---
 
@@ -71,7 +73,17 @@ Compiled directly as freestanding C11 with MSVC x64 (**zero WDK dependency**, `1
 
 ---
 
-## 4. Direct ESP Deployment & Diagnostics CLI (`uefiseven-deploy`)
+## 4. Clean-Room Hyper-V Gen 2 VMBus Synthetic Keyboard & Shutdown Guard (`drivers/hvkbd64/u7kbd.c`)
+
+Compiled directly as freestanding C11 with MSVC x64 (**zero WDK, zero KMDF**, ~11 KB, PE32+ `Subsystem == 1` NATIVE):
+- Registered as **Boot-Start (`Start = 0`)** alongside `u7gop.sys` and `vmbus.sys` via `CriticalDeviceDatabase\vmbus#{f912ad6d-2b17-48ea-bd65-f927a61c7684}` (`ClassGUID = {4D36E96B-E325-11CE-BFC1-08002BE10318}`) so `winload.efi` pre-loads it cleanly under `testsigning=on` in both WinPE and installed Windows 7. On non-Hyper-V hardware, the VMBus keyboard PDO never exists, so `U7AddDevice` is never called (100% inert).
+- Implements the native Win7 `vmbus.sys` child PDO startup protocol (`IOCTL_VMBUS_SET_RING_BUFFER` `0x3EC02E` → `IRP_MN_QUERY_INTERFACE` `{73518b7b-7cc5-4631-9884-f8b31383e6d8}` v2 → `IOCTL_VMBUS_OPEN_CHANNEL` `0x3EC034` → `RegisterInterruptCallback` → `HK_PROTOCOL_REQUEST` `0x00010000`) over a 32 KiB page-aligned NonPagedPool dual ring buffer.
+- Feeds both physical Set-1 scancodes (`KEY_BREAK`, `KEY_E0`, `KEY_E1`) and translated US-ASCII `HK_INFO_UNICODE` events (Hyper-V VMConnect *"Type clipboard text"* / `Msvm_Keyboard.TypeText`) directly into `kbdclass.sys`'s `CONNECT_DATA.ClassService` callback.
+- **Hyper-V Gen 2 Shutdown `0xD1` Guard**: Inside `U7AddDevice` (guaranteed Hyper-V Gen 2 only), creates an unattached control `DEVICE_OBJECT` registered with `IoRegisterShutdownNotification` (bypassing `kbdclass.sys`, which sits above the FDO and intercepts `IRP_MJ_SHUTDOWN`). During `IoShutdownSystem(0)` at `PASSIVE_LEVEL`, `U7DispatchShutdown` calls `ZwPowerInformation(17, &{NULL, NULL}, 16, NULL, 0)` to atomically clear any dangling `amdppm.sys`/`intelppm.sys` `SystemPowerStateNotifyHandler` pointer before `PopShutdownSystem` runs and hands off to the patched ACPI S5 `HalpPowerOff` stub.
+
+---
+
+## 5. Direct ESP Deployment & Diagnostics CLI (`uefiseven-deploy`)
 
 Implemented in `include/uefiseven_iso/deploy.hpp`, `src/deploy.cpp`, and `src/deploy_main.cpp`:
 - `status --esp <path>`: Classifies ESP state (`stock-win7`, `uefiseven-next`, `classic-uefiseven`, `non-win7`) using shared PE32+ `CheckBootMgrGuid` verification.
@@ -81,7 +93,7 @@ Implemented in `include/uefiseven_iso/deploy.hpp`, `src/deploy.cpp`, and `src/de
 
 ---
 
-## 5. Deterministic ISO Integrator (`uefiseven-iso`) & WinPE Stage 2
+## 6. Deterministic ISO Integrator (`uefiseven-iso`) & WinPE Stage 2
 
 ### Stage 1: Dual Optical + USB UEFI Integration
 | Boot Path | Firmware Entry Point | Target Binary Checked | PE Subsystem | Integrated? |

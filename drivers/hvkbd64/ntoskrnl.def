@@ -1,0 +1,23 @@
+LIBRARY ntoskrnl.exe
+EXPORTS
+    ExAllocatePoolWithTag
+    ExFreePoolWithTag
+    IoAllocateIrp
+    IoAttachDeviceToDeviceStack
+    IoBuildDeviceIoControlRequest
+    IoCreateDevice
+    IoDeleteDevice
+    IoDetachDevice
+    IoFreeIrp
+    IoRegisterShutdownNotification
+    IoUnregisterShutdownNotification
+    IofCallDriver
+    IofCompleteRequest
+    KeAcquireSpinLockAtDpcLevel
+    KeInitializeEvent
+    KeReleaseSpinLockFromDpcLevel
+    KeSetEvent
+    KeWaitForSingleObject
+    PoCallDriver
+    PoStartNextPowerIrp
+    ZwPowerInformation

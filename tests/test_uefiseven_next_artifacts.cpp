@@ -22,7 +22,8 @@ bool contains_ascii(const std::vector<std::uint8_t>& buf, std::string_view needl
 void verify_artifacts(
     const std::filesystem::path& loader_path,
     const std::filesystem::path& dxe_path,
-    const std::filesystem::path& gop_sys_path) {
+    const std::filesystem::path& gop_sys_path,
+    const std::filesystem::path& kbd_sys_path) {
     // 1. Validate UefiSevenNext.efi (EFI_APPLICATION, PE32+ x64, Subsystem == 10, FakeVESA + UefiSeven.ini)
     {
         auto raw = read_file_bytes(loader_path);
@@ -82,14 +83,33 @@ void verify_artifacts(
         CHECK_MSG(!contains_ascii(*raw, "U7GOPCFG"),
                   "u7gop.sys should no longer use legacy .data memory stamping (U7GOPCFG)");
     }
+
+    // 4. Validate u7kbd.sys (NATIVE x64 WDM driver, Subsystem == 1, Hyper-V Gen 2 VMBus Synthetic Keyboard)
+    {
+        auto raw = read_file_bytes(kbd_sys_path);
+        CHECK_MSG(raw.has_value(), "Failed to read u7kbd.sys");
+        REQUIRE(raw.has_value());
+        auto pe = inspect_pe_efi(*raw);
+        CHECK_MSG(pe.has_value(), "Invalid PE32+ header in u7kbd.sys");
+        REQUIRE(pe.has_value());
+        CHECK(pe->machine == 0x8664U);
+        CHECK(pe->opt_magic == 0x020BU);
+        CHECK(pe->subsystem == 1U); // IMAGE_SUBSYSTEM_NATIVE
+        CHECK_MSG(contains_ascii(*raw, "IoAttachDeviceToDeviceStack"),
+                  "u7kbd.sys missing IoAttachDeviceToDeviceStack WDM PnP import");
+        CHECK_MSG(contains_ascii(*raw, "IoBuildDeviceIoControlRequest"),
+                  "u7kbd.sys missing IoBuildDeviceIoControlRequest VMBus IOCTL import");
+        CHECK_MSG(!contains_ascii(*raw, "WDFLDR"),
+                  "u7kbd.sys must remain zero-KMDF freestanding WDM");
+    }
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    CHECK(argc >= 4);
-    if (argc >= 4) {
-        verify_artifacts(argv[1], argv[2], argv[3]);
+    CHECK(argc >= 5);
+    if (argc >= 5) {
+        verify_artifacts(argv[1], argv[2], argv[3], argv[4]);
     }
     return uefiseven_test::finish("test_uefiseven_next_artifacts");
 }

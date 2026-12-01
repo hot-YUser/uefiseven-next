@@ -33,6 +33,7 @@ static struct {
     BOOLEAN ntos_crashmsr_patched;
     BOOLEAN acpi_enter_patched;
     BOOLEAN hal_warmreset_patched;
+    BOOLEAN hal_poweroff_patched;
 } g_diag;
 
 static void write_wp_mem(void* dst, const void* src, size_t len) {
@@ -280,7 +281,81 @@ static uint32_t match_warmreset467_insn(const uint8_t* code, size_t avail, uint8
     return (uint32_t)(idx + 6);
 }
 
+// Win7 hal.dll!HalReturnToFirmware(HalPowerDownRoutine=1) calls HalpPowerOff, which writes
+// legacy PM1a_CNT_BLK and returns on Hyper-V Gen 2 / Hardware-Reduced UEFI, falling through
+// to HalpAcpiReset -> HV_X64_MSR_RESET (causing Shutdown to immediately reboot!).
+//
+// Win7 hal.dll!HalReturnToFirmware(HalPowerDownRoutine=1) calls HalpPowerOff, which relies on
+// legacy PM1a_CNT_BLK + HalpAcpiS5SleepType. On Hyper-V Gen 2 & ACPI 5.0 Hardware-Reduced UEFI,
+// HalpPowerOff returns without cutting power and falls through to HalpAcpiReset -> reboot loop!
+//
+// Replacing HalpPowerOff with an 11-byte zero-XMM, zero-page-table stub that writes
+// `(SLP_TYP_S5 << 2) | SLP_EN(0x20)` directly to ACPI 5.0 FADT.SLEEP_CONTROL_REG (e.g. I/O 0x0405
+// on Hyper-V Gen 2, parsed dynamically from FADT + DSDT \_S5) cleanly powers off at any IRQL
+// while leaving HalReturnToFirmware(3) (Restart) completely untouched.
+static void patch_hal_poweroff_in_memory(uint8_t* base, size_t size) {
+    if (!(g_in_hyperv || g_acpi_rep.acpi_no_pm1a) || !g_cfg.hyperv_patches) return;
+    const uint16_t pm1a_port = (g_acpi_rep.pm1a_cnt_after > 0U && g_acpi_rep.pm1a_cnt_after <= 0xFFFFU)
+        ? (uint16_t)g_acpi_rep.pm1a_cnt_after : 0U;
+    const uint16_t slp_port = g_acpi_rep.sleep_ctrl_port;
+    if (pm1a_port == 0U && slp_port == 0U) return;
+
+    // Locate HalpPowerOff via exported HalReturnToFirmware -> call rel32 -> contains `out dx, ax`
+    uint8_t* hrtf = (uint8_t*)pe_find_export(base, size, "HalReturnToFirmware");
+    if (!hrtf || hrtf < base || (size_t)(hrtf - base) >= size) return;
+    uint32_t fn_begin = 0, fn_end = 0;
+    if (!pe_find_pdata_func(base, size, (uint32_t)(hrtf - base), &fn_begin, &fn_end)) return;
+
+    static const uint8_t kOutDxAx[2] = {0x66, 0xEF}; // out dx, ax (PM1a_CNT_BLK write)
+    for (uint32_t p = fn_begin; p + 5 <= fn_end; ++p) {
+        if (base[p] != 0xE8) continue;
+        const int32_t disp = rd_i32(base + p + 1);
+        const int64_t target = (int64_t)(p + 5) + (int64_t)disp;
+        if (target <= 0 || (uint64_t)target >= (uint64_t)size) continue;
+        const uint32_t callee_rva = (uint32_t)target;
+        uint32_t cb = 0, ce = 0;
+        if (!pe_find_pdata_func(base, size, callee_rva, &cb, &ce)) continue;
+        if (cb != callee_rva || ce <= cb || (ce - cb) < 32U) continue;
+        if (find_bytes(base + cb, (size_t)(ce - cb), kOutDxAx, sizeof(kOutDxAx)) == (size_t)-1) continue;
+
+        // Zero-XMM ACPI S5 power-off stub (covers both 16-bit PM1a_CNT_BLK and 8-bit ACPI 5.0 SLEEP_CONTROL_REG):
+        //   cli                                         ; FA
+        //   [if pm1a_port]: mov dx, pm1a; mov ax, val16; out dx, ax  (10 bytes)
+        //   [if slp_port]:  mov dx, slp;  mov al, val8;  out dx, al  (7 bytes)
+        //   hlt; jmp short -3                           ; F4 EB FD
+        const uint8_t  s5    = (uint8_t)(g_acpi_rep.s5_slp_typ & 7U);
+        const uint16_t val16 = (uint16_t)(((uint16_t)s5 << 10) | 0x2000U); // SLP_TYP[12:10] | SLP_EN(13)
+        const uint8_t  val8  = (uint8_t)((s5 << 2) | 0x20U);               // SLP_TYP[4:2]   | SLP_EN(5)
+        uint8_t stub[32];
+        size_t n = 0;
+        stub[n++] = 0xFA; // cli
+        if (pm1a_port != 0U) {
+            stub[n++] = 0x66; stub[n++] = 0xBA;
+            stub[n++] = (uint8_t)(pm1a_port & 0xFFU);
+            stub[n++] = (uint8_t)((pm1a_port >> 8) & 0xFFU);
+            stub[n++] = 0x66; stub[n++] = 0xB8;
+            stub[n++] = (uint8_t)(val16 & 0xFFU);
+            stub[n++] = (uint8_t)((val16 >> 8) & 0xFFU);
+            stub[n++] = 0x66; stub[n++] = 0xEF; // out dx, ax
+        }
+        if (slp_port != 0U) {
+            stub[n++] = 0x66; stub[n++] = 0xBA;
+            stub[n++] = (uint8_t)(slp_port & 0xFFU);
+            stub[n++] = (uint8_t)((slp_port >> 8) & 0xFFU);
+            stub[n++] = 0xB0; stub[n++] = val8;
+            stub[n++] = 0xEE; // out dx, al
+        }
+        stub[n++] = 0xF4; // hlt
+        stub[n++] = 0xEB; stub[n++] = 0xFD; // jmp short -3
+        write_wp_mem(base + cb, stub, n);
+        g_diag.hal_poweroff_patched = 1;
+        return;
+    }
+}
+
 static void patch_hal_in_memory(uint8_t* base, size_t size) {
+    patch_hal_poweroff_in_memory(base, size);
+
     // Strictly gated to Hyper-V Gen 2: HalStartNextProcessor accesses legacy BIOS warm-reset vector [reg+0x467]
     // on unmapped physical page 0, triggering BugCheck 0x50 when starting APs (#1..N).
     if (!g_in_hyperv || !g_cfg.hyperv_patches || !g_cfg.smp_patch) return;
@@ -439,6 +514,7 @@ void u7_bootpatch_on_exit_boot_services(void) {
     u7_puts(g_st, g_diag.ntos_ibrs_patched ? u"  ntoskrnl IBRS 0x5D    : PATCHED\r\n" : u"  ntoskrnl IBRS 0x5D    : n/a\r\n");
     u7_puts(g_st, g_diag.acpi_enter_patched ? u"  acpi.sys EnterAcpi    : PATCHED\r\n" : u"  acpi.sys EnterAcpi    : n/a\r\n");
     u7_puts(g_st, g_diag.hal_warmreset_patched ? u"  hal.dll SMP WarmReset : PATCHED\r\n" : u"  hal.dll SMP WarmReset : n/a\r\n");
+    u7_puts(g_st, g_diag.hal_poweroff_patched ? u"  hal.dll UEFI PowerOff : PATCHED\r\n" : u"  hal.dll UEFI PowerOff : n/a\r\n");
     u7_puts(g_st, g_diag.ntos_crashmsr_patched ? u"  ntoskrnl CrashMSR     : ENABLED\r\n" : u"  ntoskrnl CrashMSR     : OFF\r\n");
     if (g_st->BootServices && g_st->BootServices->Stall) {
         g_st->BootServices->Stall(1500000);

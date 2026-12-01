@@ -81,6 +81,35 @@ static BOOLEAN patch_dsdt_vmbus_hid(EFI_BOOT_SERVICES* bs, ACPI_FADT* fadt) {
     return 1;
 }
 
+// Parse DSDT AML `Name (_S5, Package (...) { slp_typ_a, ... })` to recover the platform's
+// true S5 SLP_TYP value (0..7). Defaults to 5 (standard Hyper-V / PIIX4 / ICH S5 sleep type).
+static uint8_t parse_dsdt_s5_slp_typ(const ACPI_FADT* fadt) {
+    const uint64_t dsdt_addr = (fadt->X_Dsdt != 0) ? fadt->X_Dsdt : (uint64_t)fadt->Dsdt;
+    if (dsdt_addr == 0) return 5U;
+    const ACPI_SDT_HEADER* dsdt = (const ACPI_SDT_HEADER*)(uintptr_t)dsdt_addr;
+    if (u7_memcmp(dsdt->Signature, "DSDT", 4) != 0 || dsdt->Length < sizeof(ACPI_SDT_HEADER) + 8U) {
+        return 5U;
+    }
+    const uint8_t* p = (const uint8_t*)dsdt;
+    const size_t len = dsdt->Length;
+    for (size_t i = sizeof(ACPI_SDT_HEADER); i + 8U <= len; ++i) {
+        if (p[i] == '_' && p[i + 1] == 'S' && p[i + 2] == '5' && p[i + 3] == '_' && p[i + 4] == 0x12U) {
+            // Skip PackageOp (0x12) + PkgLength (1..4 bytes) + NumElements (1 byte)
+            const uint8_t lead = p[i + 5];
+            const size_t pkg_len_bytes = 1U + (size_t)((lead >> 6) & 3U);
+            const size_t val_off = i + 5U + pkg_len_bytes + 1U;
+            if (val_off + 2U <= len) {
+                const uint8_t op = p[val_off];
+                if (op == 0x00U) return 0U;                     // ZeroOp
+                if (op == 0x01U) return 1U;                     // OneOp
+                if (op == 0x0AU) return (uint8_t)(p[val_off + 1U] & 7U); // BytePrefix
+                if (op == 0x0BU && val_off + 3U <= len) return (uint8_t)(p[val_off + 1U] & 7U);
+            }
+        }
+    }
+    return 5U;
+}
+
 static ACPI_U7FB_TABLE* build_u7fb_table(EFI_BOOT_SERVICES* bs, const U7_GOP_INFO* gop) {
     if (!gop || !gop->valid || gop->fb_base == 0 || gop->width == 0 || gop->height == 0) {
         return NULL;
@@ -218,6 +247,20 @@ ACPI_PATCH_REPORT u7_patch_acpi_tables(
                 if (((copy->Flags & (1U << 20)) != 0U) ||
                     (copy->Pm1aCntBlk == 0U && copy->X_Pm1aCntBlk.Address == 0ULL)) {
                     rep.acpi_no_pm1a = 1;
+                }
+                // Extract ACPI 5.0+ SLEEP_CONTROL_REG (FADT offset 0xF4, 12-byte GAS) + DSDT \_S5
+                // for clean S5 hardware power-off on Hyper-V Gen 2 / Hardware-Reduced UEFI platforms.
+                rep.s5_slp_typ = parse_dsdt_s5_slp_typ(copy);
+                if (tbl->Length >= 0x100U) {
+                    ACPI_GAS sleep_ctrl;
+                    u7_memcpy(&sleep_ctrl, (const uint8_t*)copy + 0xF4U, sizeof(sleep_ctrl));
+                    if (sleep_ctrl.AddressSpaceId == 1U &&
+                        sleep_ctrl.Address > 0ULL && sleep_ctrl.Address <= 0xFFFFULL) {
+                        rep.sleep_ctrl_port = (uint16_t)sleep_ctrl.Address;
+                    }
+                }
+                if (rep.sleep_ctrl_port == 0U && copy->Pm1aCntBlk > 0U && copy->Pm1aCntBlk <= 0xFFFEU) {
+                    rep.sleep_ctrl_port = (uint16_t)(copy->Pm1aCntBlk + 1U);
                 }
                 if (changed) {
                     acpi_fix_checksum(&copy->Hdr);

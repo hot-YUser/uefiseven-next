@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(uefiseven-next
-    VERSION 4.0.0
+    VERSION 4.1.0
     DESCRIPTION "UefiSeven-Next: Pure-UEFI x64 Windows 7 compatibility suite (Hyper-V Gen 2 + UEFI Class 3 + deterministic C++23 ISO integrator)"
     LANGUAGES C CXX
 )
@@ -15,6 +15,7 @@ if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 option(UEFISEVEN_BUILD_EFI "Build freestanding UefiSevenNextDxe.efi + UefiSevenNext.efi (MSVC x64, zero EDK2 required)" ${_default_native_uefi})
 option(UEFISEVEN_BUILD_HVFB64 "Build freestanding u7gop.sys UEFI GOP video miniport (MSVC x64, zero WDK required)" ${_default_native_uefi})
+option(UEFISEVEN_BUILD_HVKBD64 "Build freestanding u7kbd.sys Hyper-V Gen 2 VMBus keyboard driver (MSVC x64, zero WDK required)" ${_default_native_uefi})
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -168,6 +169,45 @@ if(UEFISEVEN_BUILD_HVFB64)
 endif()
 
 # =============================================================================
+# 2b. Freestanding Hyper-V Gen 2 VMBus Synthetic Keyboard Driver (u7kbd.sys)
+# =============================================================================
+set(U7KBD_SYS_OUT "")
+if(UEFISEVEN_BUILD_HVKBD64)
+    if(NOT (MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8))
+        message(FATAL_ERROR "UEFISEVEN_BUILD_HVKBD64 requires 64-bit MSVC (x64)")
+    endif()
+
+    get_filename_component(_msvc_bin_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+    find_program(U7_LINK_EXE NAMES link.exe link HINTS "${_msvc_bin_dir}" NO_DEFAULT_PATH REQUIRED)
+    find_program(U7_LIB_EXE NAMES lib.exe lib HINTS "${_msvc_bin_dir}" NO_DEFAULT_PATH REQUIRED)
+    set(KBD_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/drivers_kbd")
+    set(U7KBD_SYS_OUT "${KBD_BUILD_DIR}/u7kbd.sys")
+
+    add_custom_command(
+        OUTPUT "${U7KBD_SYS_OUT}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${KBD_BUILD_DIR}"
+        COMMAND "${U7_LIB_EXE}" /nologo
+            "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvkbd64/ntoskrnl.def"
+            /MACHINE:X64 "/OUT:${KBD_BUILD_DIR}/ntoskrnl_kbd.lib"
+        COMMAND "${CMAKE_C_COMPILER}" /nologo /std:c11 /O2 /W4 /WX /utf-8 /GS- /Zl /TC /c
+            "${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvkbd64/u7kbd.c"
+            "/Fo${KBD_BUILD_DIR}/u7kbd.obj"
+        COMMAND "${U7_LINK_EXE}" /nologo /NODEFAULTLIB /DRIVER /RELEASE
+            /SUBSYSTEM:NATIVE,5.02 /ENTRY:DriverEntry /OPT:REF /OPT:ICF
+            "/OUT:${U7KBD_SYS_OUT}"
+            "${KBD_BUILD_DIR}/u7kbd.obj"
+            "${KBD_BUILD_DIR}/ntoskrnl_kbd.lib"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvkbd64/u7kbd.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvkbd64/ntoskrnl.def"
+        COMMENT "Building freestanding u7kbd.sys (Hyper-V Gen 2 VMBus Synthetic Keyboard, zero WDK)"
+        VERBATIM
+    )
+
+    add_custom_target(uefiseven_next_hvkbd64 ALL DEPENDS "${U7KBD_SYS_OUT}")
+endif()
+
+# =============================================================================
 # 3. Deterministic C++23 ISO Integrator (uefiseven-iso)
 # =============================================================================
 set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -247,6 +287,13 @@ if(UEFISEVEN_BUILD_HVFB64)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${U7GOP_SYS_OUT}" "$<TARGET_FILE_DIR:uefiseven-iso>/u7gop.sys"
     )
 endif()
+if(UEFISEVEN_BUILD_HVKBD64)
+    add_dependencies(uefiseven-iso uefiseven_next_hvkbd64)
+    add_dependencies(uefiseven-deploy uefiseven_next_hvkbd64)
+    add_custom_command(TARGET uefiseven-iso POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${U7KBD_SYS_OUT}" "$<TARGET_FILE_DIR:uefiseven-iso>/u7kbd.sys"
+    )
+endif()
 
 # =============================================================================
 # 4. Unit & Artifact Verification Tests (CTest)
@@ -274,11 +321,11 @@ if(UEFISEVEN_BUILD_TESTS)
     target_link_libraries(test_deploy PRIVATE uefiseven_iso_core)
     add_test(NAME deploy COMMAND test_deploy)
 
-    if(UEFISEVEN_BUILD_EFI AND UEFISEVEN_BUILD_HVFB64)
+    if(UEFISEVEN_BUILD_EFI AND UEFISEVEN_BUILD_HVFB64 AND UEFISEVEN_BUILD_HVKBD64)
         add_executable(test_uefiseven_next_artifacts tests/test_uefiseven_next_artifacts.cpp)
         target_link_libraries(test_uefiseven_next_artifacts PRIVATE uefiseven_iso_core)
-        add_dependencies(test_uefiseven_next_artifacts uefiseven_next_efi uefiseven_next_hvfb64)
+        add_dependencies(test_uefiseven_next_artifacts uefiseven_next_efi uefiseven_next_hvfb64 uefiseven_next_hvkbd64)
         add_test(NAME uefiseven_next_artifacts
-            COMMAND test_uefiseven_next_artifacts "${U7NEXT_EFI_OUT}" "${U7NEXT_DXE_OUT}" "${U7GOP_SYS_OUT}")
+            COMMAND test_uefiseven_next_artifacts "${U7NEXT_EFI_OUT}" "${U7NEXT_DXE_OUT}" "${U7GOP_SYS_OUT}" "${U7KBD_SYS_OUT}")
     endif()
 endif()

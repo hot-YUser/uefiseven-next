@@ -206,23 +206,23 @@ function Test-IsAdmin {
     return $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-function Ensure-SignedU7Gop([string]$RawSysPath) {
+function Ensure-SignedDriver([string]$RawSysPath, [string]$DriverName) {
     $sig = Get-AuthenticodeSignature -FilePath $RawSysPath
     if ($sig -and $sig.SignerCertificate) {
-        Write-Ok "Using pre-signed u7gop.sys ($($sig.SignerCertificate.Subject))"
+        Write-Ok "Using pre-signed $DriverName.sys ($($sig.SignerCertificate.Subject))"
         return @{ Sys = $RawSysPath; Cer = $null }
     }
 
-    $sigDir = Join-Path $ToolsDir "u7gop_signed"
+    $sigDir = Join-Path $ToolsDir "drivers_signed"
     New-Item -ItemType Directory -Path $sigDir -Force | Out-Null
-    $signedSys = Join-Path $sigDir "u7gop.sys"
-    $cerPath   = Join-Path $sigDir "u7gop.cer"
+    $signedSys = Join-Path $sigDir "$DriverName.sys"
+    $cerPath   = Join-Path $sigDir "u7_testsign.cer"
 
     $cert = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert -ErrorAction SilentlyContinue |
             Where-Object { $_.Subject -eq "CN=UefiSeven-Next Local Test Signing" } |
             Select-Object -First 1
     if (-not $cert) {
-        Write-Info "Creating local self-signed test certificate for u7gop.sys..."
+        Write-Info "Creating local self-signed test certificate for UefiSeven-Next drivers..."
         $cert = New-SelfSignedCertificate -Type CodeSigningCert `
             -Subject "CN=UefiSeven-Next Local Test Signing" `
             -CertStoreLocation "Cert:\CurrentUser\My" `
@@ -232,10 +232,10 @@ function Ensure-SignedU7Gop([string]$RawSysPath) {
     Copy-Item -LiteralPath $RawSysPath -Destination $signedSys -Force
     $res = Set-AuthenticodeSignature -FilePath $signedSys -Certificate $cert -HashAlgorithm SHA256
     if (-not $res -or -not $res.SignerCertificate) {
-        throw "Failed to test-sign u7gop.sys locally (Status=$($res.Status))"
+        throw "Failed to test-sign $DriverName.sys locally (Status=$($res.Status))"
     }
     Export-Certificate -Cert $cert -FilePath $cerPath -Force | Out-Null
-    Write-Ok "Auto test-signed u7gop.sys locally for Win7 testsigning ($signedSys)"
+    Write-Ok "Auto test-signed $DriverName.sys locally for Win7 testsigning ($signedSys)"
     return @{ Sys = $signedSys; Cer = $cerPath }
 }
 
@@ -286,11 +286,12 @@ try {
     $inStem = [System.IO.Path]::GetFileNameWithoutExtension($InputIso)
     $NextEfi = Join-Path $ScriptDir "UefiSevenNext.efi"
     $NextGop = Join-Path $ScriptDir "u7gop.sys"
+    $NextKbd = Join-Path $ScriptDir "u7kbd.sys"
     $UseNext = (Test-Path $NextEfi) -and ($env:U7_CLASSIC -ne "1")
 
-    # Auto-elevate via UAC upfront when u7gop.sys will be registered into WinPE boot.wim SYSTEM hive
-    if ($UseNext -and (Test-Path $NextGop) -and (-not (Test-IsAdmin))) {
-        Write-Info "Administrator privileges are required to register u7gop.sys into WinPE boot.wim."
+    # Auto-elevate via UAC upfront when u7gop.sys or u7kbd.sys will be registered into WinPE boot.wim SYSTEM hive
+    if ($UseNext -and ((Test-Path $NextGop) -or (Test-Path $NextKbd)) -and (-not (Test-IsAdmin))) {
+        Write-Info "Administrator privileges are required to register UefiSeven-Next drivers into WinPE boot.wim."
         Write-Info "Requesting UAC elevation..."
         $selfCmd = $env:U7_SCRIPT_PATH
         if ([string]::IsNullOrWhiteSpace($selfCmd)) {
@@ -346,12 +347,22 @@ try {
     if ($UseNext) {
         Write-Ok "Using bundled UefiSevenNext.efi (Hyper-V Gen 2 + Pure UEFI Class 3)"
         $cliArgs += @("--uefiseven-efi", $NextEfi)
+        $cerStaged = $false
         if (Test-Path $NextGop) {
-            $signed = Ensure-SignedU7Gop -RawSysPath $NextGop
-            Write-Ok "Staging u7gop.sys (UEFI GOP Linear Framebuffer Video Miniport)"
+            $signed = Ensure-SignedDriver -RawSysPath $NextGop -DriverName "u7gop"
+            Write-Ok "Staging u7gop.sys (UEFI GOP Linear Framebuffer Video Miniport + BSOD Renderer)"
             $cliArgs += @("--u7gop-sys", $signed.Sys)
             if ($signed.Cer) {
                 $cliArgs += @("--u7gop-cer", $signed.Cer)
+                $cerStaged = $true
+            }
+        }
+        if (Test-Path $NextKbd) {
+            $signedKbd = Ensure-SignedDriver -RawSysPath $NextKbd -DriverName "u7kbd"
+            Write-Ok "Staging u7kbd.sys (Hyper-V Gen 2 VMBus Synthetic Keyboard Driver)"
+            $cliArgs += @("--u7kbd-sys", $signedKbd.Sys)
+            if ($signedKbd.Cer -and (-not $cerStaged)) {
+                $cliArgs += @("--u7gop-cer", $signedKbd.Cer)
             }
         }
     } else {

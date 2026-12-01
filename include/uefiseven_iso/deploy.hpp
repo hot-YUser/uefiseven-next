@@ -15,6 +15,7 @@ struct DeployInstallOptions {
     std::optional<std::filesystem::path> ini_path;
     std::optional<std::filesystem::path> windows_dir;
     std::optional<std::filesystem::path> u7gop_sys;
+    std::optional<std::filesystem::path> u7kbd_sys;
     bool hyperv_gen2{false};
 };
 

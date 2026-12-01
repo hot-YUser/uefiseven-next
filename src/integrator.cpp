@@ -176,19 +176,21 @@ struct RegHiveGuard {
 };
 
 std::expected<void, std::string> configure_winpe_system_hive_for_u7gop(
-    const std::filesystem::path& system_hive_path) {
+    const std::filesystem::path& system_hive_path,
+    bool register_u7gop,
+    bool register_u7kbd) {
     const std::array<std::string_view, 1> kRegCands{"reg.exe"};
     auto reg_exe = find_tool(std::nullopt, kRegCands);
     if (!reg_exe) {
         return std::unexpected(
-            "reg.exe not found (registering u7gop.sys into WinPE boot.wim requires Windows reg.exe)");
+            "reg.exe not found (registering u7gop.sys/u7kbd.sys into WinPE boot.wim requires Windows reg.exe)");
     }
 
     const std::string mount_key = "HKLM\\U7WIMPE_SYS";
     if (auto r = run_tool({reg_exe->string(), "load", mount_key, format_path_for(*reg_exe, system_hive_path)});
         !r) {
         return std::unexpected(
-            "Failed to load offline WinPE SYSTEM hive via reg.exe (Administrator privileges required for --u7gop-sys in full mode): " +
+            "Failed to load offline WinPE SYSTEM hive via reg.exe (Administrator privileges required for --u7gop-sys/--u7kbd-sys in full mode): " +
             r.error());
     }
 
@@ -213,22 +215,39 @@ std::expected<void, std::string> configure_winpe_system_hive_for_u7gop(
         if (auto r = reg_add(cs + "\\Services\\storvsc", "Start", "REG_DWORD", "0"); !r) return r;
     }
 
-    // Register u7gop.sys (reads ACPI "U7FB" cleanly; returns ERROR_DEV_NOT_EXIST when FakeVESA/BIOS is used!)
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "Type", "REG_DWORD", "1"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "Start", "REG_DWORD", "0"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "ErrorControl", "REG_DWORD", "0"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "Group", "REG_SZ", "Video Init"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "ImagePath", "REG_EXPAND_SZ",
-                         "\\SystemRoot\\System32\\drivers\\u7gop.sys"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "VgaCompatible", "REG_DWORD", "1"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "VideoID", "REG_SZ", vid_guid); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
-    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
-    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "VgaCompatible", "REG_DWORD", "1"); !r) return r;
-    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "Attach.ToDesktop", "REG_DWORD", "1"); !r) return r;
-    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
+    if (register_u7gop) {
+        // Register u7gop.sys (reads ACPI "U7FB" cleanly; returns ERROR_DEV_NOT_EXIST when FakeVESA/BIOS is used!)
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "Type", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "Start", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "ErrorControl", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "Group", "REG_SZ", "Video Init"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "ImagePath", "REG_EXPAND_SZ",
+                             "\\SystemRoot\\System32\\drivers\\u7gop.sys"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "VgaCompatible", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "VideoID", "REG_SZ", vid_guid); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+        if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+        if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "VgaCompatible", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "Attach.ToDesktop", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
+    }
+
+    if (register_u7kbd) {
+        // Register u7kbd.sys as Boot-Start (Start=0) so winload.efi loads it alongside u7gop.sys/vmbus.sys
+        // under testsigning=on in WinPE without requiring the test cert in WinPE's SOFTWARE\ROOT store.
+        // On non-Hyper-V machines, VMBUS\{f912ad6d-...} is absent so U7AddDevice is never invoked.
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "Type", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "Start", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "ErrorControl", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "Group", "REG_SZ", "Extended Base"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "ImagePath", "REG_EXPAND_SZ",
+                             "\\SystemRoot\\System32\\drivers\\u7kbd.sys"); !r) return r;
+        const std::string cddb = cs + "\\Control\\CriticalDeviceDatabase\\vmbus#{f912ad6d-2b17-48ea-bd65-f927a61c7684}";
+        if (auto r = reg_add(cddb, "Service", "REG_SZ", "u7kbd"); !r) return r;
+        if (auto r = reg_add(cddb, "ClassGUID", "REG_SZ", "{4D36E96B-E325-11CE-BFC1-08002BE10318}"); !r) return r;
+    }
 
     // Explicitly unload and verify rc == 0 so hive is 100% cleanly flushed
     if (auto r = run_tool({reg_exe->string(), "unload", mount_key}); !r) {
@@ -821,14 +840,26 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
         }
         u7gop_cer_bytes = std::move(*r);
     }
+    std::optional<std::vector<std::uint8_t>> u7kbd_sys_bytes;
+    if (opts.u7kbd_sys.has_value()) {
+        auto r = read_file_bytes(*opts.u7kbd_sys);
+        if (!r) {
+            return std::unexpected("Failed reading --u7kbd-sys: " + r.error());
+        }
+        auto pe = inspect_pe_efi(*r);
+        if (!pe || pe->machine != 0x8664U || pe->opt_magic != 0x020BU || pe->subsystem != 1U) {
+            return std::unexpected("Invalid --u7kbd-sys: expected PE32+ x64 NATIVE driver (subsystem=1)");
+        }
+        u7kbd_sys_bytes = std::move(*r);
+    }
 
-    if (u7gop_sys_bytes.has_value() && opts.mode == IntegrationMode::Full) {
+    if ((u7gop_sys_bytes.has_value() || u7kbd_sys_bytes.has_value()) && opts.mode == IntegrationMode::Full) {
 #ifdef _WIN32
         if (!is_process_elevated()) {
             return std::unexpected(
-                "Administrator privileges are required to register --u7gop-sys into WinPE boot.wim "
+                "Administrator privileges are required to register --u7gop-sys/--u7kbd-sys into WinPE boot.wim "
                 "(run from an elevated prompt, use Drag_ISO_Here.cmd which auto-elevates via UAC, "
-                "or omit --u7gop-sys / use --mode stage1-only).");
+                "or omit driver flags / use --mode stage1-only).");
         }
 #endif
     }
@@ -963,6 +994,11 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
                 return std::unexpected(w.error());
             }
         }
+        if (u7kbd_sys_bytes.has_value()) {
+            if (auto w = write_file_bytes(rec_dir / "u7kbd.sys", *u7kbd_sys_bytes); !w) {
+                return std::unexpected(w.error());
+            }
+        }
         auto readme_norm = normalize_crlf_ascii(
             assets::kReadmeUefiSevenTxt, "README_UefiSeven.txt");
         if (!readme_norm) {
@@ -1021,6 +1057,11 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
                 return std::unexpected(w.error());
             }
         }
+        if (u7kbd_sys_bytes.has_value()) {
+            if (auto w = write_file_bytes(s2_u7 / "u7kbd.sys", *u7kbd_sys_bytes); !w) {
+                return std::unexpected(w.error());
+            }
+        }
 
         // Freeze timestamps on all staged files & empty target directory before WIM injection.
         // Inject one item per `wimlib-imagex update` call in canonical order so
@@ -1037,8 +1078,13 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
         if (u7gop_sys_bytes.has_value()) {
             wim_items.emplace_back(s2_u7 / "u7gop.sys", "\\Windows\\System32\\UefiSeven\\u7gop.sys");
             wim_items.emplace_back(s2_u7 / "u7gop.sys", "\\Windows\\System32\\drivers\\u7gop.sys");
-
-            // Extract WinPE Index 2 SYSTEM hive, register u7gop.sys + boot-start VMBus/StorVSC, and re-inject
+        }
+        if (u7kbd_sys_bytes.has_value()) {
+            wim_items.emplace_back(s2_u7 / "u7kbd.sys", "\\Windows\\System32\\UefiSeven\\u7kbd.sys");
+            wim_items.emplace_back(s2_u7 / "u7kbd.sys", "\\Windows\\System32\\drivers\\u7kbd.sys");
+        }
+        if (u7gop_sys_bytes.has_value() || u7kbd_sys_bytes.has_value()) {
+            // Extract WinPE Index 2 SYSTEM hive, register u7gop.sys / u7kbd.sys + boot-start VMBus/StorVSC, and re-inject
             const auto hive_dir = work_root / "winpe_hive";
             std::filesystem::create_directories(hive_dir, ec);
             if (auto r = run_tool({
@@ -1056,16 +1102,17 @@ std::expected<JsonValue, std::string> integrate_iso(const IntegrateOptions& opts
             if (!std::filesystem::is_regular_file(hive_file, ec)) {
                 return std::unexpected("Extracted WinPE SYSTEM hive not found at " + hive_file.string());
             }
-            std::cout << "      Registering u7gop.sys (ACPI U7FB) + Hyper-V Gen 2 boot-start in WinPE SYSTEM hive\n";
-            if (auto r = configure_winpe_system_hive_for_u7gop(hive_file); !r) {
+            std::cout << "      Registering UefiSeven-Next drivers (u7gop/u7kbd) + Hyper-V Gen 2 boot-start in WinPE SYSTEM hive\n";
+            if (auto r = configure_winpe_system_hive_for_u7gop(
+                    hive_file, u7gop_sys_bytes.has_value(), u7kbd_sys_bytes.has_value()); !r) {
                 return std::unexpected(r.error());
             }
             wim_items.emplace_back(hive_file, "\\Windows\\System32\\config\\SYSTEM");
 
-            // Enable testsigning on ISO's UEFI BCD so WinPE winload.efi loads test-signed u7gop.sys on Gen 2
+            // Enable testsigning on ISO's UEFI BCD so WinPE winload.efi loads test-signed drivers on Gen 2
             const std::array<std::string_view, 4> p_bcd{"efi", "microsoft", "boot", "bcd"};
             if (auto iso_bcd = find_case_insensitive(iso_dir, p_bcd); iso_bcd.has_value()) {
-                std::cout << "      Enabling testsigning on ISO efi/microsoft/boot/bcd for WinPE u7gop.sys\n";
+                std::cout << "      Enabling testsigning on ISO efi/microsoft/boot/bcd for WinPE drivers\n";
                 if (auto r = enable_iso_bcd_testsigning(*iso_bcd); !r) {
                     return std::unexpected(r.error());
                 }

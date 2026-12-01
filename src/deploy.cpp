@@ -51,7 +51,8 @@ struct DeployRegGuard {
 
 std::expected<void, std::string> configure_target_os_u7gop(
     const std::filesystem::path& windows_dir,
-    const std::filesystem::path& u7gop_sys,
+    const std::optional<std::filesystem::path>& u7gop_sys,
+    const std::optional<std::filesystem::path>& u7kbd_sys,
     const std::filesystem::path& bcd_path,
     bool disable_synthvid) {
     std::error_code ec;
@@ -63,18 +64,34 @@ std::expected<void, std::string> configure_target_os_u7gop(
         return std::unexpected("Target Windows directory lacks System32/winload.efi: " + windows_dir.string());
     }
 
-    auto drv_bytes = read_file_bytes(u7gop_sys);
-    if (!drv_bytes) {
-        return std::unexpected("Failed reading u7gop.sys: " + drv_bytes.error());
-    }
-    auto pe = inspect_pe_efi(*drv_bytes);
-    if (!pe || pe->machine != 0x8664U || pe->opt_magic != 0x020BU || pe->subsystem != 1U) {
-        return std::unexpected("Invalid u7gop.sys: expected PE32+ x64 NATIVE driver (subsystem=1)");
+    if (u7gop_sys.has_value()) {
+        auto drv_bytes = read_file_bytes(*u7gop_sys);
+        if (!drv_bytes) {
+            return std::unexpected("Failed reading u7gop.sys: " + drv_bytes.error());
+        }
+        auto pe = inspect_pe_efi(*drv_bytes);
+        if (!pe || pe->machine != 0x8664U || pe->opt_magic != 0x020BU || pe->subsystem != 1U) {
+            return std::unexpected("Invalid u7gop.sys: expected PE32+ x64 NATIVE driver (subsystem=1)");
+        }
+        const auto dst_drv = windows_dir / "System32" / "drivers" / "u7gop.sys";
+        if (auto w = write_file_bytes(dst_drv, *drv_bytes); !w) {
+            return std::unexpected("Failed writing u7gop.sys to target OS: " + w.error());
+        }
     }
 
-    const auto dst_drv = windows_dir / "System32" / "drivers" / "u7gop.sys";
-    if (auto w = write_file_bytes(dst_drv, *drv_bytes); !w) {
-        return std::unexpected("Failed writing u7gop.sys to target OS: " + w.error());
+    if (u7kbd_sys.has_value()) {
+        auto kbd_bytes = read_file_bytes(*u7kbd_sys);
+        if (!kbd_bytes) {
+            return std::unexpected("Failed reading u7kbd.sys: " + kbd_bytes.error());
+        }
+        auto pe = inspect_pe_efi(*kbd_bytes);
+        if (!pe || pe->machine != 0x8664U || pe->opt_magic != 0x020BU || pe->subsystem != 1U) {
+            return std::unexpected("Invalid u7kbd.sys: expected PE32+ x64 NATIVE driver (subsystem=1)");
+        }
+        const auto dst_kbd = windows_dir / "System32" / "drivers" / "u7kbd.sys";
+        if (auto w = write_file_bytes(dst_kbd, *kbd_bytes); !w) {
+            return std::unexpected("Failed writing u7kbd.sys to target OS: " + w.error());
+        }
     }
 
     const std::array<std::string_view, 1> kRegCands{"reg.exe"};
@@ -112,22 +129,36 @@ std::expected<void, std::string> configure_target_os_u7gop(
         if (auto r = reg_add(cs + "\\Services\\storvsc", "Start", "REG_DWORD", "0"); !r) return r;
     }
 
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "Type", "REG_DWORD", "1"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "Start", "REG_DWORD", "0"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "ErrorControl", "REG_DWORD", "0"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "Group", "REG_SZ", "Video Init"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop", "ImagePath", "REG_EXPAND_SZ",
-                         "\\SystemRoot\\System32\\drivers\\u7gop.sys"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "VgaCompatible", "REG_DWORD", "0"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "Attach.ToDesktop", "REG_DWORD", "1"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "VideoID", "REG_SZ", vid_guid); !r) return r;
-    if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
-    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
-    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "VgaCompatible", "REG_DWORD", "0"); !r) return r;
-    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "Attach.ToDesktop", "REG_DWORD", "1"); !r) return r;
-    if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
+    if (u7gop_sys.has_value()) {
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "Type", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "Start", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "ErrorControl", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "Group", "REG_SZ", "Video Init"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop", "ImagePath", "REG_EXPAND_SZ",
+                             "\\SystemRoot\\System32\\drivers\\u7gop.sys"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "VgaCompatible", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Device0", "Attach.ToDesktop", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "VideoID", "REG_SZ", vid_guid); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7gop\\Video", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+        if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "InstalledDisplayDrivers", "REG_MULTI_SZ", "framebuf"); !r) return r;
+        if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "VgaCompatible", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\0000", "Attach.ToDesktop", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Control\\Video\\" + vid_guid + "\\Video", "Service", "REG_SZ", "u7gop"); !r) return r;
+    }
+
+    if (u7kbd_sys.has_value()) {
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "Type", "REG_DWORD", "1"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "Start", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "ErrorControl", "REG_DWORD", "0"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "Group", "REG_SZ", "Extended Base"); !r) return r;
+        if (auto r = reg_add(cs + "\\Services\\u7kbd", "ImagePath", "REG_EXPAND_SZ",
+                             "\\SystemRoot\\System32\\drivers\\u7kbd.sys"); !r) return r;
+        const std::string cddb = cs + "\\Control\\CriticalDeviceDatabase\\vmbus#{f912ad6d-2b17-48ea-bd65-f927a61c7684}";
+        if (auto r = reg_add(cddb, "Service", "REG_SZ", "u7kbd"); !r) return r;
+        if (auto r = reg_add(cddb, "ClassGUID", "REG_SZ", "{4D36E96B-E325-11CE-BFC1-08002BE10318}"); !r) return r;
+    }
 
     if (auto r = run_tool({reg_exe->string(), "unload", mount_key}); !r) {
         return std::unexpected("Failed cleanly unloading target SYSTEM hive: " + r.error());
@@ -287,9 +318,9 @@ std::expected<JsonValue, std::string> deploy_install(const DeployInstallOptions&
     (void)write_file_bytes(fb_dir / "UefiSeven.ini", ini_bytes);
 
     bool configured_os = false;
-    if (opts.windows_dir.has_value() && opts.u7gop_sys.has_value()) {
+    if (opts.windows_dir.has_value() && (opts.u7gop_sys.has_value() || opts.u7kbd_sys.has_value())) {
         if (auto r = configure_target_os_u7gop(
-                *opts.windows_dir, *opts.u7gop_sys, ms_dir / "BCD", opts.hyperv_gen2); !r) {
+                *opts.windows_dir, opts.u7gop_sys, opts.u7kbd_sys, ms_dir / "BCD", opts.hyperv_gen2); !r) {
             return std::unexpected(r.error());
         }
         configured_os = true;

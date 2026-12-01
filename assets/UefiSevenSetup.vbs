@@ -463,6 +463,9 @@ Sub DeployUefiSevenNextTargetOS(espRoot, bcdPath, u7Dir)
                 If fso.FileExists(sysHive) And fso.FileExists(winRoot & "\System32\winload.efi") Then
                     LogMsg "Target Windows 7 OS detected at " & winRoot
                     fso.CopyFile u7Dir & "\u7gop.sys", winRoot & "\System32\drivers\u7gop.sys", True
+                    If fso.FileExists(u7Dir & "\u7kbd.sys") Then
+                        fso.CopyFile u7Dir & "\u7kbd.sys", winRoot & "\System32\drivers\u7kbd.sys", True
+                    End If
                     rc = sh.Run(regExe & " load HKLM\U7OFFSYS """ & sysHive & """", 0, True)
                     If rc = 0 Then
                         ' Set Hyper-V VMBus + StorVSC to boot-start (Start=0) if present in target image
@@ -492,8 +495,17 @@ Sub DeployUefiSevenNextTargetOS(espRoot, bcdPath, u7Dir)
                         sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\Video\" & vidGuid & "\0000"" /v VgaCompatible /t REG_DWORD /d 0 /f", 0, True
                         sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\Video\" & vidGuid & "\0000"" /v Attach.ToDesktop /t REG_DWORD /d 1 /f", 0, True
                         sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\Video\" & vidGuid & "\Video"" /v Service /t REG_SZ /d u7gop /f", 0, True
+                        If fso.FileExists(u7Dir & "\u7kbd.sys") Then
+                            sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7kbd /v Type /t REG_DWORD /d 1 /f", 0, True
+                            sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7kbd /v Start /t REG_DWORD /d 0 /f", 0, True
+                            sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7kbd /v ErrorControl /t REG_DWORD /d 0 /f", 0, True
+                            sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7kbd /v Group /t REG_SZ /d ""Extended Base"" /f", 0, True
+                            sh.Run regExe & " add HKLM\U7OFFSYS\ControlSet001\Services\u7kbd /v ImagePath /t REG_EXPAND_SZ /d \SystemRoot\System32\drivers\u7kbd.sys /f", 0, True
+                            sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\CriticalDeviceDatabase\vmbus#{f912ad6d-2b17-48ea-bd65-f927a61c7684}"" /v Service /t REG_SZ /d u7kbd /f", 0, True
+                            sh.Run regExe & " add ""HKLM\U7OFFSYS\ControlSet001\Control\CriticalDeviceDatabase\vmbus#{f912ad6d-2b17-48ea-bd65-f927a61c7684}"" /v ClassGUID /t REG_SZ /d {4D36E96B-E325-11CE-BFC1-08002BE10318} /f", 0, True
+                        End If
                         sh.Run regExe & " unload HKLM\U7OFFSYS", 0, True
-                        LogMsg "SUCCESS: Registered u7gop.sys (VgaCompatible=0) and Hyper-V Gen 2 boot-start services on " & winRoot
+                        LogMsg "SUCCESS: Registered u7gop.sys + u7kbd.sys and Hyper-V Gen 2 boot-start services on " & winRoot
                     Else
                         LogMsg "WARN: Failed to load offline SYSTEM hive " & sysHive & " (rc=" & rc & ")"
                     End If

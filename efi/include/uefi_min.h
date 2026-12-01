@@ -18,6 +18,22 @@ typedef void*    EFI_HANDLE;
 typedef void*    EFI_EVENT;
 typedef uint64_t EFI_PHYSICAL_ADDRESS;
 typedef uint64_t EFI_VIRTUAL_ADDRESS;
+typedef UINTN    EFI_TPL;
+
+#define TPL_NOTIFY                        16ULL
+#define EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE 0x60000202U
+
+typedef void (EFIAPI *EFI_EVENT_NOTIFY)(EFI_EVENT Event, void* Context);
+
+typedef enum {
+    EfiResetCold,
+    EfiResetWarm,
+    EfiResetShutdown,
+    EfiResetPlatformSpecific
+} EFI_RESET_TYPE;
+
+typedef void (EFIAPI *EFI_RESET_SYSTEM)(
+    EFI_RESET_TYPE ResetType, EFI_STATUS ResetStatus, UINTN DataSize, void* ResetData);
 
 #define EFI_SUCCESS              0ULL
 #define EFI_ERROR_BIT            0x8000000000000000ULL
@@ -152,7 +168,9 @@ typedef struct {
     void* GetMemoryMap;                                                             // 0x38
     EFI_STATUS (EFIAPI *AllocatePool)(EFI_MEMORY_TYPE, UINTN, void**);              // 0x40
     EFI_STATUS (EFIAPI *FreePool)(void*);                                           // 0x48
-    void* CreateEvent;                                                              // 0x50
+    EFI_STATUS (EFIAPI *CreateEvent)(uint32_t Type, EFI_TPL NotifyTpl,
+                                     EFI_EVENT_NOTIFY NotifyFunction,
+                                     void* NotifyContext, EFI_EVENT* Event);        // 0x50
     void* SetTimer;                                                                 // 0x58
     void* WaitForEvent;                                                             // 0x60
     void* SignalEvent;                                                              // 0x68
@@ -186,6 +204,27 @@ typedef struct {
 } EFI_BOOT_SERVICES;
 
 typedef struct {
+    EFI_TABLE_HEADER Hdr;                                                           // 0x00
+    void* GetTime;                                                                  // 0x18
+    void* SetTime;                                                                  // 0x20
+    void* GetWakeupTime;                                                            // 0x28
+    void* SetWakeupTime;                                                            // 0x30
+    void* SetVirtualAddressMap;                                                     // 0x38
+    EFI_STATUS (EFIAPI *ConvertPointer)(UINTN DebugDisposition, void** Address);    // 0x40
+    void* GetVariable;                                                              // 0x48
+    void* GetNextVariableName;                                                      // 0x50
+    void* SetVariable;                                                              // 0x58
+    void* GetNextHighMonotonicCount;                                                // 0x60
+    EFI_RESET_SYSTEM ResetSystem;                                                   // 0x68
+} EFI_RUNTIME_SERVICES;
+
+_Static_assert(offsetof(EFI_BOOT_SERVICES, CreateEvent) == 0x50, "EFI_BOOT_SERVICES.CreateEvent offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, ExitBootServices) == 0xE8, "EFI_BOOT_SERVICES.ExitBootServices offset");
+_Static_assert(offsetof(EFI_RUNTIME_SERVICES, SetVirtualAddressMap) == 0x38, "EFI_RUNTIME_SERVICES.SetVirtualAddressMap offset");
+_Static_assert(offsetof(EFI_RUNTIME_SERVICES, ConvertPointer) == 0x40, "EFI_RUNTIME_SERVICES.ConvertPointer offset");
+_Static_assert(offsetof(EFI_RUNTIME_SERVICES, ResetSystem) == 0x68, "EFI_RUNTIME_SERVICES.ResetSystem offset");
+
+typedef struct {
     EFI_TABLE_HEADER Hdr;
     CHAR16* FirmwareVendor;                                 // 0x18
     uint32_t FirmwareRevision;                              // 0x20
@@ -195,7 +234,7 @@ typedef struct {
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* ConOut;                // 0x40
     EFI_HANDLE StandardErrorHandle;                         // 0x48
     EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL* StdErr;                // 0x50
-    void* RuntimeServices;                                  // 0x58
+    EFI_RUNTIME_SERVICES* RuntimeServices;                  // 0x58
     EFI_BOOT_SERVICES* BootServices;                        // 0x60
     UINTN NumberOfTableEntries;                             // 0x68
     EFI_CONFIGURATION_TABLE* ConfigurationTable;            // 0x70
@@ -319,6 +358,9 @@ typedef struct {
     BOOLEAN patched_dsdt;
     BOOLEAN installed_u7fb;
     BOOLEAN acpi_no_pm1a;      // Hardware-Reduced ACPI / missing PM1a_CNT_BLK (requires EnterAcpiMode guard)
+    uint16_t sleep_ctrl_port;  // ACPI 5.0 FADT SLEEP_CONTROL_REG (System I/O) or PM1a_CNT_BLK+1
+    uint8_t  s5_slp_typ;       // DSDT \_S5 SLP_TYPa value (0..7)
+    uint8_t  _pad_rep;
     uint32_t madt_flags_before;
     uint32_t madt_flags_after;
     uint32_t pm_tmr_before;

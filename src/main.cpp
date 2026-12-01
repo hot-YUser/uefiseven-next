@@ -40,6 +40,7 @@ void print_help() {
         << "      --uefiseven-zip <ZIP>         Path to classic UefiSeven_1.30.zip (legacy compatibility)\n"
         << "      --u7gop-sys <SYS>             Path to signed u7gop.sys GOP video miniport (Hyper-V Gen 2 / locked C0000)\n"
         << "      --u7gop-cer <CER>             Optional test-signing .cer to trust in offline target OS\n"
+        << "      --u7kbd-sys <SYS>             Path to signed u7kbd.sys Hyper-V Gen 2 VMBus keyboard driver\n"
         << "      --ini-preset <preset>         'unattended' (default), 'upstream', or 'none'\n"
         << "      --ini-file <INI>              Path to custom UefiSeven.ini (overrides --ini-preset)\n"
         << "      --label <LABEL>               UDF volume label (default: Win_7_Ultimate_x64)\n"
@@ -170,6 +171,10 @@ int main(int argc, char** argv) {
             auto v = require_value(i, a);
             if (!v) return 2;
             opts.u7gop_cer = path_from_utf8(*v);
+        } else if (a == "--u7kbd-sys") {
+            auto v = require_value(i, a);
+            if (!v) return 2;
+            opts.u7kbd_sys = path_from_utf8(*v);
         } else if (a == "--ini-preset") {
             auto v = require_value(i, a);
             if (!v) return 2;

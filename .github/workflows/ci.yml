@@ -32,7 +32,7 @@ jobs:
           .\build\Release\uefiseven-iso.exe --help
           .\build\Release\uefiseven-deploy.exe --version
           .\build\Release\uefiseven-deploy.exe diag
-          Get-Item .\build\Release\UefiSevenNext.efi, .\build\Release\UefiSevenNextDxe.efi, .\build\Release\u7gop.sys, .\build\Release\uefiseven-iso.exe, .\build\Release\uefiseven-deploy.exe
+          Get-Item .\build\Release\UefiSevenNext.efi, .\build\Release\UefiSevenNextDxe.efi, .\build\Release\u7gop.sys, .\build\Release\u7kbd.sys, .\build\Release\uefiseven-iso.exe, .\build\Release\uefiseven-deploy.exe
 
       - name: Upload UefiSeven-Next Windows x64 Suite
         uses: actions/upload-artifact@v4
@@ -42,6 +42,7 @@ jobs:
             build/Release/UefiSevenNext.efi
             build/Release/UefiSevenNextDxe.efi
             build/Release/u7gop.sys
+            build/Release/u7kbd.sys
             build/Release/uefiseven-iso.exe
             build/Release/uefiseven-deploy.exe
             scripts/Drag_ISO_Here.cmd

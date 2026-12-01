@@ -15,7 +15,7 @@ void print_usage() {
         "Usage:\n"
         "  uefiseven-deploy status    --esp <ESP_ROOT> [--json]\n"
         "  uefiseven-deploy install   --esp <ESP_ROOT> [--efi <UefiSevenNext.efi>] [--ini <UefiSeven.ini>]\n"
-        "                             [--windows <W:\\Windows>] [--u7gop-sys <u7gop.sys>] [--hyperv-gen2] [--json]\n"
+        "                             [--windows <W:\\Windows>] [--u7gop-sys <u7gop.sys>] [--u7kbd-sys <u7kbd.sys>] [--hyperv-gen2] [--json]\n"
         "  uefiseven-deploy uninstall --esp <ESP_ROOT> [--json]\n"
         "  uefiseven-deploy diag      [--json]\n";
 }
@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
     std::optional<std::filesystem::path> ini_path;
     std::optional<std::filesystem::path> windows_dir;
     std::optional<std::filesystem::path> u7gop_sys;
+    std::optional<std::filesystem::path> u7kbd_sys;
     bool hyperv_gen2 = false;
     bool json_out = false;
 
@@ -85,6 +86,10 @@ int main(int argc, char** argv) {
             auto v = next_arg(i, arg);
             if (!v) return 2;
             u7gop_sys = *v;
+        } else if (arg == "--u7kbd-sys") {
+            auto v = next_arg(i, arg);
+            if (!v) return 2;
+            u7kbd_sys = *v;
         } else if (arg == "--hyperv-gen2") {
             hyperv_gen2 = true;
         } else if (arg == "--json") {
@@ -132,12 +137,19 @@ int main(int argc, char** argv) {
                 u7gop_sys = sib_sys;
             }
         }
+        if (!u7kbd_sys && windows_dir.has_value()) {
+            const auto sib_kbd = self_dir / "u7kbd.sys";
+            if (std::filesystem::is_regular_file(sib_kbd, ec)) {
+                u7kbd_sys = sib_kbd;
+            }
+        }
         uefiseven_iso::DeployInstallOptions opts{
             .esp_root = *esp_root,
             .efi_path = *efi_path,
             .ini_path = ini_path,
             .windows_dir = windows_dir,
             .u7gop_sys = u7gop_sys,
+            .u7kbd_sys = u7kbd_sys,
             .hyperv_gen2 = hyperv_gen2,
         };
         auto res = uefiseven_iso::deploy_install(opts);

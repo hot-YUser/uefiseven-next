@@ -87,7 +87,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
 
     if (cfg.verbose && SystemTable->ConOut && SystemTable->ConOut->ClearScreen) {
         SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
-        u7_puts(SystemTable, u"UefiSeven-Next v4.0.0 (Universal UEFI Class 3 Windows 7 Loader)\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v4.1.0 (Universal UEFI Class 3 Windows 7 Loader)\r\n");
         u7_puts(SystemTable, cfg.loaded_from_ini ? u"[CONF] Loaded UefiSeven.ini\r\n"
                                                  : u"[CONF] Using built-in defaults\r\n");
     }
@@ -119,7 +119,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
     //    - Hyper-V Gen 2 / locked 0xC0000 / FB>=4G: clean 64-bit ACPI U7FB GOP handoff for u7gop.sys
     const U7_DISPLAY_STRATEGY disp = u7_setup_display_strategy(SystemTable, &cfg, &gop, in_hv, ivt_claimed);
     if (cfg.verbose) {
-        u7_puts(SystemTable, u"UefiSeven-Next v4.0.0\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v4.1.0\r\n");
         u7_puts(SystemTable, in_hv ? u"[PLAT] Microsoft Hyper-V Gen 2\r\n"
                                    : u"[PLAT] Standard UEFI x64\r\n");
         if (gop.valid) {

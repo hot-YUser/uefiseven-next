@@ -43,6 +43,7 @@ jobs:
           Copy-Item "build\Release\UefiSevenNext.efi" "dist\$pkg\"
           Copy-Item "build\Release\UefiSevenNextDxe.efi" "dist\$pkg\"
           Copy-Item "build\Release\u7gop.sys" "dist\$pkg\"
+          Copy-Item "build\Release\u7kbd.sys" "dist\$pkg\"
           Copy-Item "build\Release\uefiseven-iso.exe" "dist\$pkg\"
           Copy-Item "build\Release\uefiseven-deploy.exe" "dist\$pkg\"
           Copy-Item "scripts\Drag_ISO_Here.cmd" "dist\$pkg\"
