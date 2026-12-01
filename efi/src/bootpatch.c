@@ -245,8 +245,8 @@ static void patch_ntoskrnl_in_memory(uint8_t* base, size_t size) {
 }
 
 static void patch_acpi_sys_in_memory(uint8_t* base, size_t size) {
-    // Only needed on Hyper-V Gen 2 / platforms where ACPI is permanently enabled without legacy PM1a_CNT_BLK
-    if (!(g_in_hyperv || g_acpi_rep.patched_fadt) || !g_cfg.hyperv_patches) return;
+    // Needed on Hyper-V Gen 2 & Hardware-Reduced / modern UEFI Class 3 platforms without legacy PM1a_CNT_BLK
+    if (!(g_in_hyperv || g_acpi_rep.patched_fadt || g_acpi_rep.acpi_no_pm1a) || !g_cfg.hyperv_patches) return;
 
     static const uint8_t kSig[] = {0xB8, 0x80, 0x84, 0x1E, 0x00}; // mov eax, 2000000us timeout
     const size_t sig_rva = find_bytes(base, size, kSig, sizeof(kSig));

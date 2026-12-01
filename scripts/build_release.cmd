@@ -2,18 +2,18 @@
 setlocal EnableExtensions
 
 rem =============================================================================
-rem UefiSeven-Next v3.0.2 - Fixed Reproducible Release Build Script (Windows x64)
+rem UefiSeven-Next v4.0.0 - Fixed Reproducible Release Build Script (Windows x64)
 rem =============================================================================
 rem Builds the entire suite (UefiSevenNext.efi, UefiSevenNextDxe.efi, u7gop.sys,
 rem uefiseven-iso.exe, uefiseven-deploy.exe) with MSVC x64 + CMake + Ninja, runs
 rem all 6 CTest suites, verifies zero XMM instructions in bootpatch.obj, and
-rem stages a portable bundle in dist\UefiSeven-Next-v3.0.2-win64\.
+rem stages a portable bundle in dist\UefiSeven-Next-v4.0.0-win64\.
 rem =============================================================================
 
 set "REPO_ROOT=%~dp0.."
 for %%I in ("%REPO_ROOT%") do set "REPO_ROOT=%%~fI"
 set "BUILD_DIR=%REPO_ROOT%\build-release"
-set "DIST_DIR=%REPO_ROOT%\dist\UefiSeven-Next-v3.0.2-win64"
+set "DIST_DIR=%REPO_ROOT%\dist\UefiSeven-Next-v4.0.0-win64"
 
 where cl.exe >nul 2>&1
 if not errorlevel 1 goto :have_cl
@@ -59,7 +59,7 @@ copy /y "%REPO_ROOT%\README.md"              "%DIST_DIR%\" >nul
 copy /y "%REPO_ROOT%\LICENSE"                "%DIST_DIR%\" >nul
 
 echo.
-echo [SUCCESS] Portable UefiSeven-Next v3.0.2 bundle staged at:
+echo [SUCCESS] Portable UefiSeven-Next v4.0.0 bundle staged at:
 echo           %DIST_DIR%
 dir /b "%DIST_DIR%"
 endlocal

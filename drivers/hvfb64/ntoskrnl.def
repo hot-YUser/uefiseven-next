@@ -1,4 +1,8 @@
 LIBRARY ntoskrnl.exe
 EXPORTS
     IoRegisterBootDriverReinitialization
+    KeRegisterBugCheckCallback
+    KiBugCheckData DATA
+    MmMapIoSpace
+    MmUnmapIoSpace
     ZwQuerySystemInformation

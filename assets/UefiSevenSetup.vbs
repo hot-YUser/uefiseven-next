@@ -425,12 +425,14 @@ Function IsUefiGopOrHyperVActive()
     On Error Resume Next
     Dim v0, v1, hvCnt
     v0 = sh.RegRead("HKLM\HARDWARE\DEVICEMAP\VIDEO\Device\Video0")
-    If InStr(1, CStr(v0), "\Services\u7gop\", vbTextCompare) > 0 Then
+    If InStr(1, CStr(v0), "{7A5E1102-2026-4E58-9755-5537474F5034}", vbTextCompare) > 0 Or _
+       InStr(1, CStr(v0), "\Services\u7gop\", vbTextCompare) > 0 Then
         IsUefiGopOrHyperVActive = True
         Exit Function
     End If
     v1 = sh.RegRead("HKLM\HARDWARE\DEVICEMAP\VIDEO\Device\Video1")
-    If InStr(1, CStr(v1), "\Services\u7gop\", vbTextCompare) > 0 Then
+    If InStr(1, CStr(v1), "{7A5E1102-2026-4E58-9755-5537474F5034}", vbTextCompare) > 0 Or _
+       InStr(1, CStr(v1), "\Services\u7gop\", vbTextCompare) > 0 Then
         IsUefiGopOrHyperVActive = True
         Exit Function
     End If
@@ -451,7 +453,7 @@ Sub DeployUefiSevenNextTargetOS(espRoot, bcdPath, u7Dir)
 
     Dim d, drvPath, winRoot, sysHive, regExe, vidGuid
     regExe = """" & sysRoot & "\System32\reg.exe"""
-    vidGuid = "{23A77BF7-ED96-40EC-AF06-9B1F4867732A}"
+    vidGuid = "{7A5E1102-2026-4E58-9755-5537474F5034}"
     For Each d In fso.Drives
         If d.IsReady And d.DriveType = 2 Then
             drvPath = d.DriveLetter & ":"

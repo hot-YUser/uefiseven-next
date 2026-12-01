@@ -1,4 +1,4 @@
-# Technical Architecture — UefiSeven-Next v3.0.0
+# Technical Architecture — UefiSeven-Next v4.0.0
 
 This document details every firmware invariant, ACPI normalization, in-memory boot hook, display strategy, and WinPE 3.1 mechanism implemented in **UefiSeven-Next**.
 
@@ -46,27 +46,28 @@ efi/
 ```
 
 ### Dual Display Engine & Zero-Collateral Bare-Metal Guarantee
-1. **Unlockable `0xC0000` (Bare-metal UEFI Class 3 / VMware / VirtualBox)**:
-   - `fake_vesa.c` installs the 16-bit real-mode VBE 3.0 handler at `C000:0340` (`VbeInfoBlock` at `C000:0040`, `VbeModeInfoBlock` at `C000:0240`, IVT `0x0040 → C000:0340`).
-   - `loader_main.c` omits the `"U7FB"` ACPI table and skips hooking `bootmgfw.original.efi`.
-   - Windows 7 boots with **zero kernel hooks, zero unsigned drivers, and `testsigning` OFF**.
-2. **Hyper-V Gen 2 & Locked-`0xC0000` UEFI Class 3**:
-   - `acpi_patch.c` appends a 72-byte read-only **`"U7FB"`** table (standard 36-byte `ACPI_SDT_HEADER` + 36-byte framebuffer descriptor, valid checksum) to rebuilt XSDT and RSDT.
+1. **Unlockable `0xC0000` with `FB < 4 GiB` (Bare-metal UEFI Class 3 / VMware / VirtualBox)**:
+   - `platform.c` prefers `SystemTable->ConsoleOutHandle` GOP (critical on multi-GPU iGPU+dGPU UEFI hardware) and attempts native `1024×768` mode switching; if unavailable on 16:9 panels, `ForceVideoModeHack` aligns `GOP->Mode->Info` to `1024×768` while preserving the real hardware `PixelsPerScanLine` stride.
+   - `loader_main.c` claims real-mode IVT Page 0 (`0x00000000`) upfront. `fake_vesa.c` unlocks `0xC0000..0xCFFFF` via `already-writable → EFI_LEGACY_REGION_PROTOCOL (v1) → EFI_LEGACY_REGION2_PROTOCOL (v2) → Fixed MTRR (0x268/0x269)` and installs exact VBE 3.0 structures (`VBE_INFO` 256B at `C000:0000`, `VBE_MODE_INFO` 256B at `C000:0100` with `ModeAttributes = 0x00FB` non-VGA LFB-only & zero `WinA/B`, verified 157-byte 16-bit `INT 10h` handler at `C000:0200`, IVT `0x0040 → C000:0200`).
+   - `loader_main.c` sets `U7FB_FLAG_BSOD` ONLY (omitting `U7FB_FLAG_DISPLAY`) and skips hooking `bootmgfw.original.efi` unless Hardware-Reduced ACPI (`acpi_no_pm1a`) requires the `ACPIEnableEnterACPIMode` guard.
+2. **Hyper-V Gen 2, Hardware-Locked `0xC0000`, Above-4G/ReBAR (`FB >= 4 GiB`), or `force_u7fb=1`**:
+   - `fake_vesa.c` sanitizes any broken `IVT[0x10]` vector to `0000:0000` so legacy `vga.sys` exits cleanly without hanging in `x86BiosCall`.
+   - `acpi_patch.c` appends a 72-byte read-only **`"U7FB"`** table (with `U7FB_FLAG_DISPLAY | U7FB_FLAG_BSOD` encoded in `Version` upper 16 bits, 100% backward-compatible with v3) to rebuilt XSDT and RSDT.
    - `bootpatch.c` hooks `bootmgfw` (`ImgArchEfiStartBootApplication`, exact 4-arg Vista/Win7 ABI) → `bootmgr` (WIM/WinPE) → `winload!OslFwpKernelSetupPhase1` using integer-only `__movsb`/`__stosb` (**`0` XMM instructions**, immune to `CR0.TS=1` inside Windows Boot Manager):
      - Verifies `ntoskrnl.exe!InitializeDynamicPartitioningPolicy` resides in a discardable `INIT` section (`IMAGE_SCN_MEM_DISCARDABLE`, PatchGuard-immune) before writing `0xC3`.
-     - Verifies `acpi.sys!ACPIEnableEnterACPIMode` and `ntoskrnl.exe` ESU `IBRS` check within exact `.pdata` function bounds.
+     - Verifies `acpi.sys!ACPIEnableEnterACPIMode` (active on Hyper-V Gen 2 and Hardware-Reduced ACPI `acpi_no_pm1a` bare-metal platforms) and `ntoskrnl.exe` ESU `IBRS` check within exact `.pdata` function bounds.
      - Uses a register-agnostic x64 decoder (`match_warmreset467_insn`) within a single `.pdata` function to NOP the 3 legacy `[reg+0x467]` warm-reset accesses in `hal.dll!HalStartNextProcessor`.
 
 ---
 
-## 3. Read-Only UEFI GOP Video Miniport (`drivers/hvfb64/u7gop.c`)
+## 3. Universal UEFI GOP Miniport & Official UEFI BSOD Renderer (`drivers/hvfb64/u7gop.c`)
 
-Compiled directly as freestanding C11 with MSVC x64 (**zero WDK dependency**, `5,632 B`, PE32+ `Subsystem == 1` NATIVE):
-- Imports only `videoprt.sys` (`VideoPortInitialize`, `VideoPortMapMemory`, `VideoPortUnmapMemory`, `VideoPortZeroMemory`, `VideoPortSetRegistryParameters`) and `ntoskrnl.exe` (`IoRegisterBootDriverReinitialization`, `ZwQuerySystemInformation`).
-- Queries the read-only ACPI **`"U7FB"`** table via `ZwQuerySystemInformation(76 /*SystemFirmwareTableInformation*/, 'ACPI', 'U7FB')`, verifying signature `"U7FB"`, version `1`, non-zero framebuffer base/dimensions, and ACPI byte checksum.
-- **Zero PE image tampering**: `u7gop.sys` stays 100% unmodified in RAM and on disk.
-- Works cleanly as `Start=0` (Boot-Start via `IoRegisterBootDriverReinitialization`) or `Start=1` (System-Start).
-- Returns `ERROR_DEV_NOT_EXIST` immediately when `"U7FB"` is absent (Legacy BIOS or FakeVESA systems), remaining completely dormant.
+Compiled directly as freestanding C11 with MSVC x64 (**zero WDK dependency**, `10,240 B`, PE32+ `Subsystem == 1` NATIVE):
+- Imports only `videoprt.sys` (`VideoPortInitialize`, `VideoPortMapMemory`, `VideoPortUnmapMemory`, `VideoPortZeroMemory`, `VideoPortSetRegistryParameters`) and official `ntoskrnl.exe` exports (`IoRegisterBootDriverReinitialization`, `KeRegisterBugCheckCallback`, `KiBugCheckData`, `MmMapIoSpace`, `MmUnmapIoSpace`, `ZwQuerySystemInformation`).
+- Uses its own dedicated **`VideoID` GUID `{7A5E1102-2026-4E58-9755-5537474F5034}`** across `uefiseven-iso`, `uefiseven-deploy`, and `UefiSevenSetup.vbs` — never colliding with `VgaSave` (`{23A77BF7-ED96-40EC-AF06-9B1F4867732A}`).
+- Queries the read-only ACPI **`"U7FB"`** table via `ZwQuerySystemInformation(76, 'ACPI', 'U7FB')`, caps `MmMapIoSpace` / `VideoPortMapMemory` safely at the visible framebuffer size (<= 64 MiB, protecting against huge ReBAR GPU BARs), and supports **64-bit `FrameBufferBase >= 4 GiB`** and arbitrary resolutions.
+- **Official PatchGuard-Safe UEFI Class 3 BSOD Renderer**: Windows 7 SP1 statically links VGA-only (`0xA0000`/`0x3C4`) `Vid*` routines inside `ntoskrnl.exe`, making kernel BSODs invisible on pure UEFI Class 3 hardware. When `U7FB_FLAG_BSOD` is set, `u7gop.sys` pre-maps the GOP framebuffer at `PASSIVE_LEVEL` and registers an official `KeRegisterBugCheckCallback` routine with a clean-room 8×8 bitmap font. If any kernel stop error occurs (`0xA5`, `0x7B`, `0x79`, `0x50`, `0x5D`, etc.), `u7gop.sys` immediately renders a crisp, high-DPI blue stop screen displaying `KiBugCheckData[0..4]`, human-readable stop reason, and GOP geometry.
+- **Zero PE image tampering**: `u7gop.sys` stays 100% unmodified in RAM and on disk. When `U7FB_FLAG_DISPLAY == 0` (FakeVESA / native VBIOS), `u7gop.sys` skips `VideoPortInitialize` completely so native/vendor display drivers own the screen undisturbed.
 
 ---
 

@@ -90,7 +90,8 @@ std::expected<void, std::string> configure_target_os_u7gop(
 
     DeployRegGuard guard{*reg_exe, mount_key, true};
     const std::string cs = mount_key + "\\ControlSet001";
-    const std::string vid_guid = "{23A77BF7-ED96-40EC-AF06-9B1F4867732A}";
+    // Dedicated VideoID GUID for u7gop (never collides with VgaSave's {23A77BF7-ED96-40EC-AF06-9B1F4867732A})
+    const std::string vid_guid = "{7A5E1102-2026-4E58-9755-5537474F5034}";
 
     auto reg_add = [&](std::string k, std::string v, std::string t, std::string d)
         -> std::expected<void, std::string> {

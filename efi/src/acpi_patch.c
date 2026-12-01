@@ -94,8 +94,8 @@ static ACPI_U7FB_TABLE* build_u7fb_table(EFI_BOOT_SERVICES* bs, const U7_GOP_INF
     u7_memcpy(tbl->Hdr.OemTableId, "UEFIGOP ", 8);
     tbl->Hdr.OemRevision = 1U;
     tbl->Hdr.CreatorId = 0x54584E37U; // "7NXT"
-    tbl->Hdr.CreatorRevision = 0x00030000U;
-    tbl->Version = 1U;
+    tbl->Hdr.CreatorRevision = 0x00040000U;
+    tbl->Version = 1U | ((gop->u7fb_flags & 0xFFFFU) << 16);
     tbl->PixelFormat = gop->pixel_format;
     tbl->FrameBufferBase = gop->fb_base;
     tbl->FrameBufferSize = gop->fb_size;
@@ -212,6 +212,12 @@ ACPI_PATCH_REPORT u7_patch_acpi_tables(
                 if (patch_dsdt_vmbus_hid(bs, copy)) {
                     rep.patched_dsdt = 1;
                     changed = 1;
+                }
+                // Detect Hardware-Reduced ACPI (ACPI 5.0+ FADT Flags bit 20) or missing PM1a_CNT_BLK
+                // (both Hyper-V Gen 2 and modern bare-metal UEFI Class 3 S0ix/Reduced-HW platforms)
+                if (((copy->Flags & (1U << 20)) != 0U) ||
+                    (copy->Pm1aCntBlk == 0U && copy->X_Pm1aCntBlk.Address == 0ULL)) {
+                    rep.acpi_no_pm1a = 1;
                 }
                 if (changed) {
                     acpi_fix_checksum(&copy->Hdr);

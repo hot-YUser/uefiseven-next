@@ -14,8 +14,8 @@
 
 | Component | Source | Output | Purpose |
 | --- | --- | --- | --- |
-| **1. Modular UEFI Pre-loader & Runtime DXE** | [`efi/`](efi/) | `UefiSevenNext.efi` (~30 KB)<br>`UefiSevenNextDxe.efi` (~17 KB) | Freestanding C11 (zero EDK2, zero XMM/SSE in boot hooks). Reads `UefiSeven.ini` (silent by default), automatically chooses **FakeVESA `INT 10h`** on unlockable `0xC0000` bare-metal/VMware (zero drivers, zero `testsigning`, zero kernel hooks) or **read-only ACPI `"U7FB"` GOP handoff** on locked `0xC0000` & Hyper-V Gen 2. Rebuilds `MADT`/`FADT`/`DSDT` in `EfiACPIReclaimMemory` and applies strictly platform-gated Gen 2 kernel patches only when needed. |
-| **2. Read-Only UEFI GOP Video Miniport** | [`drivers/hvfb64/`](drivers/hvfb64/) | `u7gop.sys` (~5.6 KB) | Freestanding C11 (zero WDK). Queries the custom read-only ACPI `"U7FB"` table via `ZwQuerySystemInformation(76)` (zero PE memory tampering) and drives Windows 7 inbox `framebuf.dll` in **32-bit True Color**. Cleanly stays dormant (`ERROR_DEV_NOT_EXIST`) on Legacy BIOS & FakeVESA systems. |
+| **1. Modular UEFI Pre-loader & Runtime DXE** | [`efi/`](efi/) | `UefiSevenNext.efi` (~36 KB)<br>`UefiSevenNextDxe.efi` (~18 KB) | Freestanding C11 (zero EDK2, zero XMM/SSE in boot hooks). Reads `UefiSeven.ini` (silent by default), prefers `ConsoleOutHandle` GOP on multi-GPU systems, switches GOP to `1024×768` (or `ForceVideoModeHack` preserving real hardware stride), unlocks `0xC0000` via `LegacyRegion v1/v2 + Fixed MTRR` for full VBE 3.0 `FakeVESA` (`ModeAttributes=0x00FB`), and seamlessly falls back to **64-bit read-only ACPI `"U7FB"`** on locked `0xC0000`, Above-4G/ReBAR (`FB >= 4 GiB`), Hardware-Reduced ACPI, and Hyper-V Gen 2. |
+| **2. Universal UEFI GOP Miniport + UEFI BSOD Renderer** | [`drivers/hvfb64/`](drivers/hvfb64/) | `u7gop.sys` (~10 KB) | Freestanding C11 (zero WDK). Queries read-only ACPI `"U7FB"` via `ZwQuerySystemInformation(76)` (zero PE tampering) with dedicated `VideoID` `{7A5E1102-2026-4E58-9755-5537474F5034}` (never collides with `VgaSave`). Drives **32-bit True Color** on 64-bit framebuffers (even >4 GiB) when `U7FB_FLAG_DISPLAY` is set, AND embeds an official, PatchGuard-safe **`KeRegisterBugCheckCallback` UEFI GOP Stop Screen Renderer** (`KiBugCheckData[0..4]` + built-in bitmap font) so Windows 7 renders crisp, readable BSOD Stop Codes on **all** UEFI Class 3 displays! |
 | **3. ESP Deployment & Diagnostics CLI** | [`src/deploy.cpp`](src/deploy.cpp) | `uefiseven-deploy.exe` | Zero-DLL C++23 CLI for direct ESP / USB / VHDX `install`, `status`, bit-for-bit verified `uninstall` rollback, and live zero-privilege ACPI/CPUID `diag`. |
 | **4. Reproducible ISO Integrator** | [`src/integrator.cpp`](src/integrator.cpp), [`assets/`](assets/) | `uefiseven-iso.exe` | Zero-DLL C++23 ISO integrator with pure-C++23 FAT12 LFN editor, PE32+ verifier, El Torito auditor, idempotent upgrade from classic UefiSeven 1.30 ISOs, automatic WinPE `boot.wim` `u7gop.sys` registration, and Stage 2 `UefiSevenSetup.vbs`. |
 
@@ -26,9 +26,9 @@
 | Hardware / Firmware Class | Display Engine Selected | Kernel Hooks Installed | Target OS `testsigning` |
 | --- | --- | --- | --- |
 | **Legacy BIOS / CSM** | Native VGA BIOS | None (`UefiSevenNext.efi` never runs) | OFF (100% stock) |
-| **Bare-metal UEFI Class 3 / VMware / VirtualBox (`0xC0000` unlockable)** | **FakeVESA `INT 10h`** (via `EFI_LEGACY_REGION2` / `0xC0000`) | **None** (zero hooks, zero patches!) | **OFF** (100% Microsoft-signed, zero watermark) |
-| **Locked-`0xC0000` UEFI Class 3 / Stock QEMU OVMF** | **Read-only ACPI `"U7FB"` + `u7gop.sys`** | **None** (unless ACPI FADT lacks 32-bit regs) | ON (for `u7gop.sys`) |
-| **Hyper-V Generation 2 (VMBus-only, Dynamic Memory, Multi-vCPU)** | **Read-only ACPI `"U7FB"` + `u7gop.sys`** | **Platform-gated Gen 2 patches** (verified via `.pdata` & PE section flags) | ON (for `u7gop.sys`) |
+| **Bare-metal UEFI Class 3 / VMware / VirtualBox (`0xC0000` unlockable, `FB < 4 GiB`)** | **FakeVESA `INT 10h`** (`1024×768` GOP + `LegacyRegion v1/v2 + Fixed MTRR` + `0x00FB` VBE 3.0) + optional `U7FB_FLAG_BSOD` | **None** (unless Hardware-Reduced ACPI lacks `PM1a_CNT`) | **OFF** (100% Microsoft-signed, zero watermark) |
+| **Locked-`0xC0000` / Above-4G ReBAR (`FB >= 4 GiB`) UEFI Class 3 / QEMU OVMF** | **Read-only 64-bit ACPI `"U7FB"` + `u7gop.sys`** (`U7FB_FLAG_DISPLAY \| U7FB_FLAG_BSOD`) | **None** (unless Hardware-Reduced ACPI lacks `PM1a_CNT` / 32-bit FADT regs) | ON (for `u7gop.sys`) |
+| **Hyper-V Generation 2 (VMBus-only, Dynamic Memory, Multi-vCPU)** | **Read-only 64-bit ACPI `"U7FB"` + `u7gop.sys`** (`U7FB_FLAG_DISPLAY \| U7FB_FLAG_BSOD`) | **Platform-gated Gen 2 patches** (verified via `.pdata` & PE section flags) | ON (for `u7gop.sys`) |
 
 ### What UefiSeven-Next Normalizes on Hyper-V Gen 2 (All Strictly In-RAM)
 
@@ -62,7 +62,7 @@ Verified autonomously on **Windows 11 + Hyper-V Generation 2** (**8 vCPUs**, **4
 ```cmd
 scripts\build_release.cmd
 ```
-Builds the entire suite (`UefiSevenNext.efi`, `UefiSevenNextDxe.efi`, `u7gop.sys`, `uefiseven-iso.exe`, `uefiseven-deploy.exe`), runs all **6 CTest suites**, and stages a portable release bundle under `dist\UefiSeven-Next-v3.0.0-win64\`.
+Builds the entire suite (`UefiSevenNext.efi`, `UefiSevenNextDxe.efi`, `u7gop.sys`, `uefiseven-iso.exe`, `uefiseven-deploy.exe`), runs all **6 CTest suites**, and stages a portable release bundle under `dist\UefiSeven-Next-v4.0.0-win64\`.
 
 ### Manual CMake + Ninja (Windows x64 / Linux)
 ```powershell
@@ -109,7 +109,8 @@ Place `UefiSeven.ini` alongside `bootmgfw.efi` / `bootx64.efi`:
 skiperrors=1       ; unattended boot (default: 1)
 verbose=0          ; silent boot (default: 0; set 1 for UEFI diagnostic output)
 force_fakevesa=0   ; force FakeVESA INT 10h even if native CSM VBIOS exists
-gop_acpi=1         ; publish read-only ACPI "U7FB" table when GOP mode is active
+force_u7fb=0       ; force 64-bit ACPI "U7FB" + u7gop.sys display mode (skip FakeVESA)
+gop_acpi=1         ; publish read-only ACPI "U7FB" table (display + UEFI GOP BSOD renderer)
 hyperv_patches=1   ; enable platform-gated Hyper-V Gen 2 patches (ignored on bare-metal)
 smp_patch=1        ; fix HalStartNextProcessor [reg+0x467] for multi-vCPU Gen 2
 ibrs_patch=1       ; fix Win7 ESU spurious 0x5D 'IBRS' on asymmetric/Gen 2 APs

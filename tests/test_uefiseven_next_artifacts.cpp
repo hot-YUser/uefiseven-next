@@ -73,6 +73,12 @@ void verify_artifacts(
         CHECK(pe->subsystem == 1U); // IMAGE_SUBSYSTEM_NATIVE
         CHECK_MSG(contains_ascii(*raw, "ZwQuerySystemInformation"),
                   "u7gop.sys missing ZwQuerySystemInformation import for ACPI U7FB");
+        CHECK_MSG(contains_ascii(*raw, "KeRegisterBugCheckCallback"),
+                  "u7gop.sys missing KeRegisterBugCheckCallback import for UEFI GOP BSOD renderer");
+        CHECK_MSG(contains_ascii(*raw, "KiBugCheckData"),
+                  "u7gop.sys missing KiBugCheckData import for UEFI GOP BSOD renderer");
+        CHECK_MSG(contains_ascii(*raw, "ACPI_BIOS_ERROR"),
+                  "u7gop.sys missing UEFI Class 3 BSOD stop-code diagnostics");
         CHECK_MSG(!contains_ascii(*raw, "U7GOPCFG"),
                   "u7gop.sys should no longer use legacy .data memory stamping (U7GOPCFG)");
     }

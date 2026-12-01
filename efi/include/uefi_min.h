@@ -292,6 +292,9 @@ typedef struct {
     BOOLEAN loaded_from_ini;   // 1 if UefiSeven.ini was found & parsed
 } U7_CONFIG;
 
+#define U7FB_FLAG_DISPLAY (1U << 0) // u7gop.sys owns primary 32-bpp UEFI GOP display
+#define U7FB_FLAG_BSOD    (1U << 1) // u7gop.sys registers official UEFI GOP BSOD renderer
+
 typedef struct {
     BOOLEAN  valid;
     uint64_t fb_base;
@@ -300,6 +303,7 @@ typedef struct {
     uint32_t height;
     uint32_t pixels_per_scanline;
     uint32_t pixel_format;     // 0 = RGBX, 1 = BGRX
+    uint32_t u7fb_flags;       // U7FB_FLAG_* encoded into ACPI U7FB Version high16
 } U7_GOP_INFO;
 
 typedef enum {
@@ -314,6 +318,7 @@ typedef struct {
     BOOLEAN patched_fadt;
     BOOLEAN patched_dsdt;
     BOOLEAN installed_u7fb;
+    BOOLEAN acpi_no_pm1a;      // Hardware-Reduced ACPI / missing PM1a_CNT_BLK (requires EnterAcpiMode guard)
     uint32_t madt_flags_before;
     uint32_t madt_flags_after;
     uint32_t pm_tmr_before;
