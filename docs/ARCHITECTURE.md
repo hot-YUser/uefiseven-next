@@ -1,4 +1,4 @@
-# Technical Architecture — UefiSeven-Next v4.2.0
+# Technical Architecture — UefiSeven-Next
 
 This document details every firmware invariant, ACPI normalization, in-memory boot hook, display strategy, and WinPE 3.1 mechanism implemented in **UefiSeven-Next**.
 
@@ -23,7 +23,7 @@ Even beyond the absence of `0xC0000`/VGA, Hyper-V Gen 2 removes the 8259 PIC, 82
 | **4** | `MiInitFailure=14`, `0xA5 (0x11, 6)`, `0x50` (SMP AP), `0x5D ('IBRS')` | Dynamic Memory policy in `ntoskrnl`, HW-reduced ACPI enable loop in `acpi.sys`, obsolete `[reg+0x467]` warm-reset vector in `hal.dll`, asymmetric ESU `IBRS` check | **Strictly platform-gated** 4-stage in-memory boot hook (`bootmgfw → bootmgr → winload!OslFwpKernelSetupPhase1`), leaving bare-metal/VMware 100% unhooked |
 | **5** | No display (no VGA, no Gen 1 PCI S3 for `VMBusVideoM.sys`) | Gen 2 exposes UEFI GOP linear framebuffer (`0xF8000000`) only | Read-only ACPI **`"U7FB"`** table + freestanding `u7gop.sys` miniport driving inbox `framebuf.dll` in 32-bit True Color + UEFI GOP BSOD renderer |
 | **6** | No keyboard input on Hyper-V Gen 2 | Gen 2 drops PS/2 i8042 and exposes VMBus Synthetic Keyboard (`{f912ad6d-2b17-48ea-bd65-f927a61c7684}`), which Windows 7 predates (`hyperkbd.sys` arrived in Win8) | Clean-room freestanding WDM port driver **`u7kbd.sys`** (`drivers/hvkbd64/`, zero WDK/KMDF) binding directly to Win7 `vmbus.sys` channel interface `{73518b7b-7cc5-4631-9884-f8b31383e6d8}` underneath `kbdclass.sys` (supports both Set-1 scancodes and VMConnect Unicode clipboard typing) |
-| **7** | Guest shutdown immediately reboots instead of powering off | Two stacked causes: (a) Inbox `amdppm.sys`/`intelppm.sys` register `PpmPowerActionCallback` via `ZwPowerInformation(17)` in `DriverEntry` but never unregister it in `DriverUnload` when PnP unloads them on virtualized CPUs → `STOP 0xD1` (`EXECUTE` at unloaded `base+0x1CD0`) in `PopShutdownSystem`; (b) Win7 `hal!HalpPowerOff` lacks ACPI 5.0 `SLEEP_CONTROL_REG` + DSDT `\_S5` fallback on Gen 2 | (a) `u7kbd.sys` registers a dedicated unattached shutdown control device (only when Hyper-V Gen 2 keyboard is present) that clears `SystemPowerStateNotifyHandler` via `ZwPowerInformation(17, {NULL, NULL})` during `IoShutdownSystem(0)`; (b) `bootpatch.c` patches `hal!HalpPowerOff` with a 20-byte zero-XMM ACPI S5 stub using live DSDT `\_S5` `SLP_TYP` + FADT `PM1a_CNT_BLK` (`0x0404`) + `SLEEP_CONTROL_REG` (`0x0405`) |
+| **7** | Guest shutdown immediately reboots instead of powering off | Two stacked causes: (a) Inbox `amdppm.sys`/`intelppm.sys` register `PpmPowerActionCallback` via `ZwPowerInformation(17)` in `DriverEntry` but never unregister it in `DriverUnload` when PnP unloads them on virtualized CPUs → `STOP 0xD1` (`EXECUTE` at unloaded `base+0x1CD0`) in `PopShutdownSystem`; (b) Win7 `hal!HalpPowerOff` lacks ACPI 5.0 `SLEEP_CONTROL_REG` + DSDT `\_S5` fallback on Gen 2 | (a) `u7kbd.sys` registers a dedicated unattached shutdown control device (only when Hyper-V Gen 2 keyboard is present) that clears `SystemPowerStateNotifyHandler` via `ZwPowerInformation(17, {NULL, NULL})` during `IoShutdownSystem(0)`; (b) `bootpatch.c` patches `hal!HalpPowerOff` with a zero-XMM ACPI S5 stub (at most 21 bytes) using live DSDT `\_S5` `SLP_TYP` + FADT `PM1a_CNT_BLK` (`0x0404`) + `SLEEP_CONTROL_REG` (`0x0405`) |
 
 ---
 
@@ -42,30 +42,30 @@ efi/
     ├── platform.c       # CPUID 0x40000000 Hyper-V detection & live UEFI GOP capture
     ├── fake_vesa.c      # EFI_LEGACY_REGION2 unlock + safe 0xC0000 probe + 16-bit VBE 3.0 INT 10h handler
     ├── acpi_patch.c     # EfiACPIReclaimMemory (<4 GiB) MADT/FADT/DSDT normalizer + custom "U7FB" emitter
-    ├── bootpatch.c      # Platform-gated 4-stage boot hook (zero XMM/SSE instructions verified)
+    ├── bootpatch.c      # Platform-gated 4-stage boot hook (build fails if any XMM/SSE instruction appears)
     ├── dxe_main.c       # Thin EFI_RUNTIME_DRIVER (Subsystem 12 -> EfiRuntimeServicesCode)
     └── loader_main.c    # Thin EFI_APPLICATION (Subsystem 10, embeds DXE via cmake/embed_dxe.cmake)
 ```
 
-### Dual Display Engine & Zero-Collateral Bare-Metal Guarantee
+### Dual Display Engine
 1. **Unlockable `0xC0000` with `FB < 4 GiB` (Bare-metal UEFI Class 3 / VMware / VirtualBox)**:
    - `platform.c` prefers `SystemTable->ConsoleOutHandle` GOP (critical on multi-GPU iGPU+dGPU UEFI hardware) and attempts native `1024×768` mode switching; if unavailable on 16:9 panels, `ForceVideoModeHack` aligns `GOP->Mode->Info` to `1024×768` while preserving the real hardware `PixelsPerScanLine` stride.
    - `loader_main.c` claims real-mode IVT Page 0 (`0x00000000`) upfront. `fake_vesa.c` unlocks `0xC0000..0xCFFFF` via `already-writable → EFI_LEGACY_REGION_PROTOCOL (v1) → EFI_LEGACY_REGION2_PROTOCOL (v2) → Fixed MTRR (0x268/0x269)` and installs exact VBE 3.0 structures (`VBE_INFO` 256B at `C000:0000`, `VBE_MODE_INFO` 256B at `C000:0100` with `ModeAttributes = 0x00FB` non-VGA LFB-only & zero `WinA/B`, verified 157-byte 16-bit `INT 10h` handler at `C000:0200`, IVT `0x0040 → C000:0200`).
-   - `loader_main.c` sets `U7FB_FLAG_BSOD` ONLY (omitting `U7FB_FLAG_DISPLAY`) and skips hooking `bootmgfw.original.efi` unless Hardware-Reduced ACPI (`acpi_no_pm1a`) requires the `ACPIEnableEnterACPIMode` guard.
+   - `loader_main.c` sets `U7FB_FLAG_BSOD` only (omitting `U7FB_FLAG_DISPLAY`). The boot hook is still installed for the ESU `IBRS` guard (`ibrs_patch=1`; no bytes change on RTM kernels). When the FADT needed a 32-bit backfill or ACPI is Hardware-Reduced (`acpi_no_pm1a`), the `acpi.sys` `ACPIEnableEnterACPIMode` guard (and, for Hardware-Reduced ACPI, the `hal.dll` S5 stub) is applied too. Machines with a native CSM VBIOS skip the `IBRS` guard.
 2. **Hyper-V Gen 2, Hardware-Locked `0xC0000`, Above-4G/ReBAR (`FB >= 4 GiB`), or `force_u7fb=1` (Universal Win8/10-Style Pure UEFI Class 3 Path)**:
    - `fake_vesa.c` installs a 5-byte safe real-mode `INT 10h` stub (`mov ax, 0x014F; stc; iret`) at `0000:0600` inside Page 0 (never `0000:0000`) so any legacy `hal!x86BiosCall(0x10)` returns `"unsupported"` in nanoseconds instead of spinning at 100% CPU.
-   - `acpi_patch.c` appends a 72-byte read-only **`"U7FB"`** table (with `U7FB_FLAG_DISPLAY | U7FB_FLAG_BSOD` encoded in `Version` upper 16 bits, 100% backward-compatible with v3) to rebuilt XSDT and RSDT.
+   - `acpi_patch.c` appends a 72-byte read-only **`"U7FB"`** table (with `U7FB_FLAG_DISPLAY | U7FB_FLAG_BSOD` encoded in the upper 16 bits of `Version`) to rebuilt XSDT and RSDT.
    - `u7gop.sys` (`Start=0`, `Group="Video Init"`) claims legacy VGA ranges (`0x3B0..0x3BB`, `0x3C0..0x3DF`, `0xA0000..0xBFFFF`) exclusively via official `VideoPortVerifyAccessRanges` without writing to any VGA port, causing inbox `VgaSave` (`vga.sys`, `Start=1`) to cleanly abort on bare-metal PCIe GPU systems instead of blanking the GOP panel.
-   - `bootpatch.c` hooks `bootmgfw` (`ImgArchEfiStartBootApplication`, exact 4-arg Vista/Win7 ABI) → `bootmgr` (WIM/WinPE) → `winload!OslFwpKernelSetupPhase1` using integer-only `__movsb`/`__stosb` (**`0` XMM instructions**, immune to `CR0.TS=1` inside Windows Boot Manager):
+   - `bootpatch.c` hooks `bootmgfw` (`ImgArchEfiStartBootApplication`, exact 4-arg Vista/Win7 ABI) → `bootmgr` (WIM/WinPE) → `winload!OslFwpKernelSetupPhase1` using integer-only `__movsb`/`__stosb` (no XMM instructions, safe under `CR0.TS=1` inside Windows Boot Manager; the build checks `bootpatch.obj` and `efi_crt.obj` with `dumpbin`). `winresume.efi` is recognized by its version resource and never hooked, since a resumed kernel already carries its patches:
      - Patches `bootvid.dll!VidInitialize` (resolved via PE Export Table) to `xor eax, eax; ret` when `U7FB_FLAG_DISPLAY` is active so legacy `bootvid.dll` never pokes 1987 VGA ports `0x3C4`/`0x3D4`/`0x3CE` or calls `INT 10h`.
-     - Universally guards `ntoskrnl.exe` ESU `IBRS` check (`0x5D`) across all modern hybrid/asymmetric x64 CPUs (0 bytes touched on stock 2011 RTM kernels) and NOPs the 3 obsolete `[reg+0x467]` warm-reset accesses in `hal.dll!HalStartNextProcessor` across all pure UEFI Class 3 / Hyper-V Gen 2 platforms (both strictly verified within `.pdata` bounds).
-     - On Hyper-V Gen 2 & Hardware-Reduced ACPI (`acpi_no_pm1a`), patches `ntoskrnl.exe!InitializeDynamicPartitioningPolicy` (verified in discardable `INIT` section), `acpi.sys!ACPIEnableEnterACPIMode`, and `hal.dll!HalpPowerOff` (20-byte DSDT `\_S5` + FADT S5 stub).
+     - Guards the `ntoskrnl.exe` ESU `IBRS` check (`0x5D`) for hybrid/asymmetric x64 CPUs (no bytes change on 2011 RTM kernels) and NOPs the 3 obsolete `[reg+0x467]` warm-reset accesses in `hal.dll!HalStartNextProcessor` (`smp_patch=1`); both are verified within `.pdata` bounds.
+     - On Hyper-V Gen 2 only: `ntoskrnl.exe!InitializeDynamicPartitioningPolicy` (verified in the discardable `INIT` section). On Hyper-V Gen 2 or Hardware-Reduced ACPI (`acpi_no_pm1a`): `acpi.sys!ACPIEnableEnterACPIMode` and `hal.dll!HalpPowerOff` (DSDT `\_S5` + FADT S5 stub).
 
 ---
 
 ## 3. Universal UEFI GOP Miniport & Official UEFI BSOD Renderer (`drivers/hvfb64/u7gop.c`)
 
-Compiled directly as freestanding C11 with MSVC x64 (**zero WDK dependency**, `10,240 B`, PE32+ `Subsystem == 1` NATIVE):
+Compiled directly as freestanding C11 with MSVC x64 (no WDK, PE32+ `Subsystem == 1` NATIVE):
 - Imports only `videoprt.sys` (`VideoPortInitialize`, `VideoPortMapMemory`, `VideoPortUnmapMemory`, `VideoPortZeroMemory`, `VideoPortSetRegistryParameters`) and official `ntoskrnl.exe` exports (`IoRegisterBootDriverReinitialization`, `KeRegisterBugCheckCallback`, `KiBugCheckData`, `MmMapIoSpace`, `MmUnmapIoSpace`, `ZwQuerySystemInformation`).
 - Uses its own dedicated **`VideoID` GUID `{7A5E1102-2026-4E58-9755-5537474F5034}`** across `uefiseven-iso`, `uefiseven-deploy`, and `UefiSevenSetup.vbs` — never colliding with `VgaSave` (`{23A77BF7-ED96-40EC-AF06-9B1F4867732A}`).
 - Queries the read-only ACPI **`"U7FB"`** table via `ZwQuerySystemInformation(76, 'ACPI', 'U7FB')`, caps `MmMapIoSpace` / `VideoPortMapMemory` safely at the visible framebuffer size (<= 64 MiB, protecting against huge ReBAR GPU BARs), and supports **64-bit `FrameBufferBase >= 4 GiB`** and arbitrary resolutions.
@@ -76,7 +76,7 @@ Compiled directly as freestanding C11 with MSVC x64 (**zero WDK dependency**, `1
 
 ## 4. Clean-Room Hyper-V Gen 2 VMBus Synthetic Keyboard & Shutdown Guard (`drivers/hvkbd64/u7kbd.c`)
 
-Compiled directly as freestanding C11 with MSVC x64 (**zero WDK, zero KMDF**, ~11 KB, PE32+ `Subsystem == 1` NATIVE):
+Compiled directly as freestanding C11 with MSVC x64 (no WDK or KMDF, PE32+ `Subsystem == 1` NATIVE):
 - Registered as **Boot-Start (`Start = 0`)** alongside `u7gop.sys` and `vmbus.sys` via `CriticalDeviceDatabase\vmbus#{f912ad6d-2b17-48ea-bd65-f927a61c7684}` (`ClassGUID = {4D36E96B-E325-11CE-BFC1-08002BE10318}`) so `winload.efi` pre-loads it cleanly under `testsigning=on` in both WinPE and installed Windows 7. On non-Hyper-V hardware, the VMBus keyboard PDO never exists, so `U7AddDevice` is never called (100% inert).
 - Implements the native Win7 `vmbus.sys` child PDO startup protocol (`IOCTL_VMBUS_SET_RING_BUFFER` `0x3EC02E` → `IRP_MN_QUERY_INTERFACE` `{73518b7b-7cc5-4631-9884-f8b31383e6d8}` v2 → `IOCTL_VMBUS_OPEN_CHANNEL` `0x3EC034` → `RegisterInterruptCallback` → `HK_PROTOCOL_REQUEST` `0x00010000`) over a 32 KiB page-aligned NonPagedPool dual ring buffer.
 - Feeds both physical Set-1 scancodes (`KEY_BREAK`, `KEY_E0`, `KEY_E1`) and translated US-ASCII `HK_INFO_UNICODE` events (Hyper-V VMConnect *"Type clipboard text"* / `Msvm_Keyboard.TypeText`) directly into `kbdclass.sys`'s `CONNECT_DATA.ClassService` callback.
