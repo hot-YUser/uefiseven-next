@@ -165,9 +165,12 @@ void u7_config_load(EFI_BOOT_SERVICES* bs, EFI_LOADED_IMAGE_PROTOCOL* self_li, U
     }
     static const CHAR16* kFallbacks[] = {
         u"\\EFI\\Microsoft\\Boot\\UefiSeven.ini",
-        u"\\EFI\\BOOT\\UefiSeven.ini"
+        u"\\efi\\microsoft\\boot\\UefiSeven.ini",
+        u"\\EFI\\BOOT\\UefiSeven.ini",
+        u"\\EFI\\Boot\\UefiSeven.ini",
+        u"\\efi\\boot\\UefiSeven.ini"
     };
-    for (size_t i = 0; i < 2; ++i) {
+    for (size_t i = 0; i < (sizeof(kFallbacks) / sizeof(kFallbacks[0])); ++i) {
         if (try_read_ini(root, kFallbacks[i], cfg)) break;
     }
     root->Close(root);

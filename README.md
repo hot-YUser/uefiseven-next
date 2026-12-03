@@ -64,7 +64,7 @@ Verified autonomously on **Windows 11 + Hyper-V Generation 2** (**Secure Boot Of
 ```cmd
 scripts\build_release.cmd
 ```
-Builds the entire suite (`UefiSevenNext.efi`, `UefiSevenNextDxe.efi`, `u7gop.sys`, `u7kbd.sys`, `uefiseven-iso.exe`, `uefiseven-deploy.exe`), runs all **6 CTest suites**, and stages a portable release bundle under `dist\UefiSeven-Next-v4.1.0-win64\`.
+Builds the entire suite (`UefiSevenNext.efi`, `UefiSevenNextDxe.efi`, `u7gop.sys`, `u7kbd.sys`, `uefiseven-iso.exe`, `uefiseven-deploy.exe`), runs all **6 CTest suites**, and stages a portable release bundle under `dist\UefiSeven-Next-v4.1.1-win64\`.
 
 ### Manual CMake + Ninja (Windows x64 / Linux)
 ```powershell

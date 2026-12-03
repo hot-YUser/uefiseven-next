@@ -1,4 +1,4 @@
-# Live & Static Verification Report — UefiSeven-Next v4.1.0
+# Live & Static Verification Report — UefiSeven-Next v4.1.1
 
 All live VM tests and automated checks below were executed directly against binaries built from source by `scripts/build_release.cmd` (MSVC 19.52 x64, zero EDK2, zero WDK, zero KMDF, zero warnings).
 

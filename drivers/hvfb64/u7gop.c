@@ -438,7 +438,7 @@ static void __stdcall u7gop_bugcheck_callback(PVOID Buffer, ULONG Length) {
     bsod_draw_str(ctx, margin_x, y, scale + 1U, ":(", fg);
     y += 16U * (scale + 1U);
 
-    bsod_draw_str(ctx, margin_x, y, scale, "WINDOWS 7 UEFI CLASS 3 STOP SCREEN [UEFISEVEN-NEXT V4.1.0]", accent);
+    bsod_draw_str(ctx, margin_x, y, scale, "WINDOWS 7 UEFI CLASS 3 STOP SCREEN [UEFISEVEN-NEXT V4.1.1]", accent);
     y += line_h * 2U;
 
     const uint64_t code = KiBugCheckData[0];

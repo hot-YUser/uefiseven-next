@@ -43,6 +43,107 @@ static EFI_DEVICE_PATH_PROTOCOL* build_file_device_path(
     return (EFI_DEVICE_PATH_PROTOCOL*)out;
 }
 
+static BOOLEAN extract_self_dir(const EFI_DEVICE_PATH_PROTOCOL* fp, CHAR16* out, size_t max_chars) {
+    if (!fp || max_chars < 32) return 0;
+    size_t pos = 0;
+    const uint8_t* p = (const uint8_t*)fp;
+    for (;;) {
+        const uint8_t type = p[0];
+        const uint8_t subtype = p[1];
+        const uint16_t len = (uint16_t)((uint16_t)p[2] | ((uint16_t)p[3] << 8));
+        if (len < 4 || type == 0x7F) break;
+        if (type == 0x04 && subtype == 0x04 && len > 4) {
+            const size_t nchars = (len - 4) / sizeof(CHAR16);
+            const CHAR16* s = (const CHAR16*)(p + 4);
+            if (pos == 0 && s[0] != u'\\' && pos + 1 < max_chars) {
+                out[pos++] = u'\\';
+            } else if (pos > 0 && out[pos - 1] != u'\\' && s[0] != u'\\' && pos + 1 < max_chars) {
+                out[pos++] = u'\\';
+            }
+            for (size_t i = 0; i < nchars && s[i] != 0 && pos + 1 < max_chars; ++i) {
+                out[pos++] = s[i];
+            }
+        }
+        p += len;
+    }
+    if (pos == 0) return 0;
+    size_t slash = pos;
+    while (slash > 0 && out[slash - 1] != u'\\') --slash;
+    if (slash == 0) {
+        out[0] = u'\\';
+        out[1] = 0;
+        return 1;
+    }
+    out[slash] = 0;
+    return 1;
+}
+
+static EFI_STATUS try_load_candidate(
+    EFI_BOOT_SERVICES* bs,
+    EFI_HANDLE parent_handle,
+    EFI_HANDLE dev_handle,
+    const EFI_DEVICE_PATH_PROTOCOL* dev_dp,
+    EFI_FILE_PROTOCOL* root,
+    const CHAR16* path,
+    EFI_HANDLE* out_child) {
+    *out_child = NULL;
+    EFI_DEVICE_PATH_PROTOCOL* full_dp = build_file_device_path(bs, dev_dp, path);
+    if (!full_dp) return EFI_OUT_OF_RESOURCES;
+
+    EFI_STATUS st = bs->LoadImage(0, parent_handle, full_dp, NULL, 0, out_child);
+    if (!EFI_ERROR(st) && *out_child) {
+        bs->FreePool(full_dp);
+        return EFI_SUCCESS;
+    }
+
+    // Fallback for third-party UEFI filesystem drivers (e.g., Rufus UEFI:NTFS) where
+    // SimpleFileSystem->Open succeeds even when firmware LoadImage(FilePath) fails.
+    if (root && root->Open && root->Read && root->Close && root->GetPosition && root->SetPosition) {
+        EFI_FILE_PROTOCOL* f = NULL;
+        const CHAR16* rel = (path[0] == u'\\') ? (path + 1) : path;
+        EFI_STATUS ost = root->Open(root, &f, path, EFI_FILE_MODE_READ, 0);
+        if (EFI_ERROR(ost) || !f) {
+            ost = root->Open(root, &f, rel, EFI_FILE_MODE_READ, 0);
+        }
+        if (!EFI_ERROR(ost) && f) {
+            uint64_t fsize = 0;
+            if (!EFI_ERROR(f->SetPosition(f, 0xFFFFFFFFFFFFFFFFULL)) &&
+                !EFI_ERROR(f->GetPosition(f, &fsize)) &&
+                !EFI_ERROR(f->SetPosition(f, 0ULL)) &&
+                fsize >= 4096ULL && fsize <= (16ULL * 1024ULL * 1024ULL)) {
+                uint8_t* buf = NULL;
+                if (!EFI_ERROR(bs->AllocatePool(EfiLoaderData, (size_t)fsize, (void**)&buf)) && buf) {
+                    size_t got = 0;
+                    BOOLEAN read_ok = 1;
+                    while (got < (size_t)fsize) {
+                        UINTN chunk = (UINTN)((size_t)fsize - got);
+                        if (EFI_ERROR(f->Read(f, &chunk, buf + got)) || chunk == 0) {
+                            read_ok = 0;
+                            break;
+                        }
+                        got += (size_t)chunk;
+                    }
+                    if (read_ok && got == (size_t)fsize) {
+                        st = bs->LoadImage(0, parent_handle, full_dp, buf, (UINTN)fsize, out_child);
+                        if (!EFI_ERROR(st) && *out_child) {
+                            EFI_LOADED_IMAGE_PROTOCOL* cli = NULL;
+                            if (!EFI_ERROR(bs->HandleProtocol(*out_child, &gEfiLoadedImageProtocolGuid, (void**)&cli)) &&
+                                cli && !cli->DeviceHandle) {
+                                cli->DeviceHandle = dev_handle;
+                            }
+                        }
+                    }
+                    bs->FreePool(buf);
+                }
+            }
+            f->Close(f);
+        }
+    }
+
+    bs->FreePool(full_dp);
+    return (*out_child) ? EFI_SUCCESS : st;
+}
+
 static void log_line(EFI_SYSTEM_TABLE* st, const U7_CONFIG* cfg, const CHAR16* msg) {
     if (cfg->verbose) u7_puts(st, msg);
 }
@@ -87,7 +188,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
 
     if (cfg.verbose && SystemTable->ConOut && SystemTable->ConOut->ClearScreen) {
         SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
-        u7_puts(SystemTable, u"UefiSeven-Next v4.1.0 (Universal UEFI Class 3 Windows 7 Loader)\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v4.1.1 (Universal UEFI Class 3 Windows 7 Loader)\r\n");
         u7_puts(SystemTable, cfg.loaded_from_ini ? u"[CONF] Loaded UefiSeven.ini\r\n"
                                                  : u"[CONF] Using built-in defaults\r\n");
     }
@@ -119,7 +220,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
     //    - Hyper-V Gen 2 / locked 0xC0000 / FB>=4G: clean 64-bit ACPI U7FB GOP handoff for u7gop.sys
     const U7_DISPLAY_STRATEGY disp = u7_setup_display_strategy(SystemTable, &cfg, &gop, in_hv, ivt_claimed);
     if (cfg.verbose) {
-        u7_puts(SystemTable, u"UefiSeven-Next v4.1.0\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v4.1.1\r\n");
         u7_puts(SystemTable, in_hv ? u"[PLAT] Microsoft Hyper-V Gen 2\r\n"
                                    : u"[PLAT] Standard UEFI x64\r\n");
         if (gop.valid) {
@@ -227,28 +328,69 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
         return st;
     }
 
-    static const CHAR16* kCandidates[] = {
-        u"\\EFI\\Microsoft\\Boot\\bootmgfw.original.efi",
-        u"\\EFI\\BOOT\\BOOTX64.ORIGINAL.EFI"
-    };
-    EFI_HANDLE child_handle = NULL;
-    for (size_t i = 0; i < 2; ++i) {
-        EFI_DEVICE_PATH_PROTOCOL* full_dp = build_file_device_path(bs, dev_dp, kCandidates[i]);
-        if (!full_dp) continue;
-        st = bs->LoadImage(0, ImageHandle, full_dp, NULL, 0, &child_handle);
-        bs->FreePool(full_dp);
-        if (!EFI_ERROR(st)) {
-            if (cfg.verbose) {
-                u7_puts(SystemTable, u"[BOOT] Loaded ");
-                u7_puts(SystemTable, kCandidates[i]);
-                u7_puts(SystemTable, u"\r\n");
-            }
-            break;
+    // Open volume once for SimpleFileSystem fallback (handles case-sensitive / third-party FS like Rufus UEFI:NTFS)
+    EFI_FILE_PROTOCOL* root = NULL;
+    {
+        EFI_SIMPLE_FILE_SYSTEM_PROTOCOL* fs = NULL;
+        if (!EFI_ERROR(bs->HandleProtocol(self_li->DeviceHandle, &gEfiSimpleFileSystemProtocolGuid, (void**)&fs)) && fs) {
+            (void)fs->OpenVolume(fs, &root);
         }
     }
+
+    EFI_HANDLE child_handle = NULL;
+    const CHAR16* loaded_path = NULL;
+    CHAR16 sibling_buf[260];
+    CHAR16 self_dir[200];
+    if (extract_self_dir(self_li->FilePath, self_dir, sizeof(self_dir) / sizeof(self_dir[0]))) {
+        static const CHAR16* kSiblingNames[] = {
+            u"bootx64.original.efi",
+            u"BOOTX64.ORIGINAL.EFI",
+            u"bootmgfw.original.efi",
+            u"BOOTMGFW.ORIGINAL.EFI"
+        };
+        size_t dir_len = 0;
+        while (self_dir[dir_len]) ++dir_len;
+        for (size_t i = 0; i < (sizeof(kSiblingNames) / sizeof(kSiblingNames[0])); ++i) {
+            size_t nlen = 0;
+            while (kSiblingNames[i][nlen]) ++nlen;
+            if (dir_len + nlen + 1 >= (sizeof(sibling_buf) / sizeof(sibling_buf[0]))) continue;
+            u7_memcpy(sibling_buf, self_dir, dir_len * sizeof(CHAR16));
+            u7_memcpy(sibling_buf + dir_len, kSiblingNames[i], (nlen + 1) * sizeof(CHAR16));
+            st = try_load_candidate(bs, ImageHandle, self_li->DeviceHandle, dev_dp, root, sibling_buf, &child_handle);
+            if (!EFI_ERROR(st) && child_handle) {
+                loaded_path = sibling_buf;
+                break;
+            }
+        }
+    }
+
+    if (!child_handle) {
+        static const CHAR16* kCandidates[] = {
+            u"\\EFI\\Microsoft\\Boot\\bootmgfw.original.efi",
+            u"\\efi\\microsoft\\boot\\bootmgfw.original.efi",
+            u"\\EFI\\BOOT\\BOOTX64.ORIGINAL.EFI",
+            u"\\EFI\\Boot\\bootx64.original.efi",
+            u"\\efi\\Boot\\bootx64.original.efi",
+            u"\\efi\\boot\\bootx64.original.efi"
+        };
+        for (size_t i = 0; i < (sizeof(kCandidates) / sizeof(kCandidates[0])); ++i) {
+            st = try_load_candidate(bs, ImageHandle, self_li->DeviceHandle, dev_dp, root, kCandidates[i], &child_handle);
+            if (!EFI_ERROR(st) && child_handle) {
+                loaded_path = kCandidates[i];
+                break;
+            }
+        }
+    }
+    if (root) root->Close(root);
+
     if (EFI_ERROR(st) || !child_handle) {
         report_fatal(SystemTable, &cfg, u"Could not load bootmgfw.original.efi / BOOTX64.ORIGINAL.EFI", st);
         return st;
+    }
+    if (cfg.verbose && loaded_path) {
+        u7_puts(SystemTable, u"[BOOT] Loaded ");
+        u7_puts(SystemTable, loaded_path);
+        u7_puts(SystemTable, u"\r\n");
     }
 
     // 7. Install 4-stage runtime boot hook ONLY when platform needs it (zero overhead on standard bare-metal!)

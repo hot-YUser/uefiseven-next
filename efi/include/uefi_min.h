@@ -41,6 +41,7 @@ typedef void (EFIAPI *EFI_RESET_SYSTEM)(
 #define EFI_INVALID_PARAMETER    (EFI_ERROR_BIT | 2ULL)
 #define EFI_UNSUPPORTED          (EFI_ERROR_BIT | 3ULL)
 #define EFI_BUFFER_TOO_SMALL     (EFI_ERROR_BIT | 5ULL)
+#define EFI_OUT_OF_RESOURCES     (EFI_ERROR_BIT | 9ULL)
 #define EFI_NOT_FOUND            (EFI_ERROR_BIT | 14ULL)
 #define EFI_ERROR(s)             (((INTN)(s)) < 0)
 
@@ -90,8 +91,8 @@ struct _EFI_FILE_PROTOCOL {
     void* Delete;
     EFI_STATUS (EFIAPI *Read)(EFI_FILE_PROTOCOL* This, UINTN* BufferSize, void* Buffer);
     void* Write;
-    void* GetPosition;
-    void* SetPosition;
+    EFI_STATUS (EFIAPI *GetPosition)(EFI_FILE_PROTOCOL* This, uint64_t* Position);
+    EFI_STATUS (EFIAPI *SetPosition)(EFI_FILE_PROTOCOL* This, uint64_t Position);
     void* GetInfo;
     void* SetInfo;
     void* Flush;

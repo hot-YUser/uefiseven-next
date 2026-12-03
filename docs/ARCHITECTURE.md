@@ -1,4 +1,4 @@
-# Technical Architecture — UefiSeven-Next v4.1.0
+# Technical Architecture — UefiSeven-Next v4.1.1
 
 This document details every firmware invariant, ACPI normalization, in-memory boot hook, display strategy, and WinPE 3.1 mechanism implemented in **UefiSeven-Next**.
 
