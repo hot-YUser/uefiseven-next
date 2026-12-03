@@ -47,7 +47,6 @@ jobs:
           Copy-Item "build\Release\uefiseven-iso.exe" "dist\$pkg\"
           Copy-Item "build\Release\uefiseven-deploy.exe" "dist\$pkg\"
           Copy-Item "scripts\Drag_ISO_Here.cmd" "dist\$pkg\"
-          Copy-Item "scripts\build_release.cmd" "dist\$pkg\"
           Copy-Item "assets\UefiSeven.unattended.ini" "dist\$pkg\UefiSeven.ini"
           Copy-Item "LICENSE" "dist\$pkg\"
           Copy-Item "README.md" "dist\$pkg\"

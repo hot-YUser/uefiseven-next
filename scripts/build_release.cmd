@@ -2,18 +2,16 @@
 setlocal EnableExtensions
 
 rem =============================================================================
-rem UefiSeven-Next v4.2.0 - Fixed Reproducible Release Build Script (Windows x64)
+rem UefiSeven-Next release build (Windows x64)
 rem =============================================================================
-rem Builds the entire suite (UefiSevenNext.efi, UefiSevenNextDxe.efi, u7gop.sys,
-rem u7kbd.sys, uefiseven-iso.exe, uefiseven-deploy.exe) with MSVC x64 + CMake +
-rem Ninja, runs all 6 CTest suites, verifies zero XMM instructions in bootpatch,
-rem and stages a portable bundle in dist\UefiSeven-Next-v4.1.0-win64\.
+rem Builds the whole suite with MSVC x64 + CMake + Ninja, runs CTest, and stages
+rem a portable bundle in dist\UefiSeven-Next-v<version>-win64\.
+rem The version comes from project(VERSION) in CMakeLists.txt.
 rem =============================================================================
 
 set "REPO_ROOT=%~dp0.."
 for %%I in ("%REPO_ROOT%") do set "REPO_ROOT=%%~fI"
 set "BUILD_DIR=%REPO_ROOT%\build-release"
-set "DIST_DIR=%REPO_ROOT%\dist\UefiSeven-Next-v4.2.0-win64"
 
 where cl.exe >nul 2>&1
 if not errorlevel 1 goto :have_cl
@@ -33,7 +31,7 @@ if errorlevel 1 exit /b 1
 
 :have_cl
 
-echo [1/4] Configuring CMake (Release, static /MT, zero EDK2/WDK)...
+echo [1/4] Configuring CMake (Release, static /MT)...
 cmake -S "%REPO_ROOT%" -B "%BUILD_DIR%" -G Ninja -DCMAKE_BUILD_TYPE=Release -DUEFISEVEN_STATIC_RUNTIME=ON
 if errorlevel 1 exit /b 1
 
@@ -44,6 +42,14 @@ if errorlevel 1 exit /b 1
 echo [3/4] Running all CTest suites...
 ctest --test-dir "%BUILD_DIR%" --output-on-failure
 if errorlevel 1 exit /b 1
+
+set "U7_VER="
+for /f "tokens=2" %%V in ('"%BUILD_DIR%\uefiseven-iso.exe" --version') do set "U7_VER=%%V"
+if not defined U7_VER (
+    echo [ERROR] Could not read the version from uefiseven-iso.exe --version
+    exit /b 1
+)
+set "DIST_DIR=%REPO_ROOT%\dist\UefiSeven-Next-v%U7_VER%-win64"
 
 echo [4/4] Staging portable bundle into "%DIST_DIR%"...
 if exist "%DIST_DIR%" rmdir /s /q "%DIST_DIR%"
@@ -60,7 +66,7 @@ copy /y "%REPO_ROOT%\README.md"              "%DIST_DIR%\" >nul
 copy /y "%REPO_ROOT%\LICENSE"                "%DIST_DIR%\" >nul
 
 echo.
-echo [SUCCESS] Portable UefiSeven-Next v4.2.0 bundle staged at:
+echo [SUCCESS] Portable UefiSeven-Next v%U7_VER% bundle staged at:
 echo           %DIST_DIR%
 dir /b "%DIST_DIR%"
 endlocal

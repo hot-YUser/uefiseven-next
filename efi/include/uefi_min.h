@@ -202,6 +202,9 @@ typedef struct {
     void* ProtocolsPerHandle;                                                       // 0x130
     void* LocateHandleBuffer;                                                       // 0x138
     EFI_STATUS (EFIAPI *LocateProtocol)(const EFI_GUID*, void*, void**);            // 0x140
+    void* InstallMultipleProtocolInterfaces;                                        // 0x148
+    void* UninstallMultipleProtocolInterfaces;                                      // 0x150
+    EFI_STATUS (EFIAPI *CalculateCrc32)(const void*, UINTN, uint32_t*);             // 0x158
 } EFI_BOOT_SERVICES;
 
 typedef struct {
@@ -221,6 +224,7 @@ typedef struct {
 
 _Static_assert(offsetof(EFI_BOOT_SERVICES, CreateEvent) == 0x50, "EFI_BOOT_SERVICES.CreateEvent offset");
 _Static_assert(offsetof(EFI_BOOT_SERVICES, ExitBootServices) == 0xE8, "EFI_BOOT_SERVICES.ExitBootServices offset");
+_Static_assert(offsetof(EFI_BOOT_SERVICES, CalculateCrc32) == 0x158, "EFI_BOOT_SERVICES.CalculateCrc32 offset");
 _Static_assert(offsetof(EFI_RUNTIME_SERVICES, SetVirtualAddressMap) == 0x38, "EFI_RUNTIME_SERVICES.SetVirtualAddressMap offset");
 _Static_assert(offsetof(EFI_RUNTIME_SERVICES, ConvertPointer) == 0x40, "EFI_RUNTIME_SERVICES.ConvertPointer offset");
 _Static_assert(offsetof(EFI_RUNTIME_SERVICES, ResetSystem) == 0x68, "EFI_RUNTIME_SERVICES.ResetSystem offset");

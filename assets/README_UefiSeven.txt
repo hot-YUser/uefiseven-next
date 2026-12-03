@@ -1,16 +1,6 @@
 ========================================================================
-UefiSeven-Next v3.0.0 Guide (Pure UEFI Class 3 + Hyper-V Gen 2 x64)
+UefiSeven-Next: Windows 7 x64 on pure UEFI (no CSM) and Hyper-V Gen 2
 ========================================================================
-Built with: UefiSeven-Next (uefiseven-iso / uefiseven-deploy)
-Features:
-  - Dual Display Engine: FakeVESA INT 10h on unlockable 0xC0000 systems
-    (zero drivers, zero testsigning) + read-only ACPI U7FB GOP handoff
-    on Hyper-V Gen 2 and locked-0xC0000 UEFI Class 3 hardware.
-  - Freestanding UEFI Runtime DXE normalizer (ACPI MADT/FADT/DSDT VMBus
-    and strictly platform-gated Gen 2 in-memory compatibility patches).
-  - Read-only 32-bit UEFI GOP video miniport (u7gop.sys) reading ACPI
-    U7FB via ZwQuerySystemInformation (zero image memory tampering).
-  - 100% untouched sources\install.wim and full Legacy BIOS boot support.
 
 [Requirements]
 - UEFI Secure Boot MUST be Disabled.

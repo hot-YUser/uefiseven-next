@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(uefiseven-next
-    VERSION 4.2.0
+    VERSION 4.2.1
     DESCRIPTION "UefiSeven-Next: Pure-UEFI x64 Windows 7 compatibility suite (Hyper-V Gen 2 + UEFI Class 3 + deterministic C++23 ISO integrator)"
     LANGUAGES C CXX
 )
@@ -16,6 +16,15 @@ endif()
 option(UEFISEVEN_BUILD_EFI "Build freestanding UefiSevenNextDxe.efi + UefiSevenNext.efi (MSVC x64, zero EDK2 required)" ${_default_native_uefi})
 option(UEFISEVEN_BUILD_HVFB64 "Build freestanding u7gop.sys UEFI GOP video miniport (MSVC x64, zero WDK required)" ${_default_native_uefi})
 option(UEFISEVEN_BUILD_HVKBD64 "Build freestanding u7kbd.sys Hyper-V Gen 2 VMBus keyboard driver (MSVC x64, zero WDK required)" ${_default_native_uefi})
+
+# Single version source: every binary reads PROJECT_VERSION through this header.
+set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+file(CONFIGURE OUTPUT "${GENERATED_DIR}/u7_version.h" CONTENT [=[
+#pragma once
+#define U7_VERSION "@PROJECT_VERSION@"
+#define U7_VERSION_W u"@PROJECT_VERSION@"
+]=] @ONLY)
+set(U7_VERSION_HEADER "${GENERATED_DIR}/u7_version.h")
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -39,17 +48,19 @@ if(UEFISEVEN_BUILD_EFI)
 
     get_filename_component(_msvc_bin_dir "${CMAKE_C_COMPILER}" DIRECTORY)
     find_program(U7_LINK_EXE NAMES link.exe link HINTS "${_msvc_bin_dir}" NO_DEFAULT_PATH REQUIRED)
+    find_program(U7_DUMPBIN_EXE NAMES dumpbin.exe dumpbin HINTS "${_msvc_bin_dir}" NO_DEFAULT_PATH REQUIRED)
     set(EFI_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/efi")
     set(U7NEXT_DXE_OUT "${EFI_BUILD_DIR}/UefiSevenNextDxe.efi")
     set(U7NEXT_EFI_OUT "${EFI_BUILD_DIR}/UefiSevenNext.efi")
     set(EMBEDDED_DXE_H "${EFI_BUILD_DIR}/embedded_dxe.h")
 
     set(_efi_cflags /nologo /std:c11 /O2 /W4 /WX /utf-8 /GS- /Gs65536 /Zl /TC
-        "/I${CMAKE_CURRENT_SOURCE_DIR}/efi/include")
+        "/I${CMAKE_CURRENT_SOURCE_DIR}/efi/include" "/I${GENERATED_DIR}")
 
     set(_efi_headers
         "${CMAKE_CURRENT_SOURCE_DIR}/efi/include/uefi_min.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/efi/include/u7_modules.h"
+        "${U7_VERSION_HEADER}"
     )
 
     add_custom_command(
@@ -63,6 +74,10 @@ if(UEFISEVEN_BUILD_EFI)
             "${CMAKE_CURRENT_SOURCE_DIR}/efi/src/bootpatch.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/efi/src/dxe_main.c"
             "/Fo${EFI_BUILD_DIR}/"
+        COMMAND "${CMAKE_COMMAND}" "-DDUMPBIN=${U7_DUMPBIN_EXE}" "-DOBJ=${EFI_BUILD_DIR}/bootpatch.obj"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_xmm.cmake"
+        COMMAND "${CMAKE_COMMAND}" "-DDUMPBIN=${U7_DUMPBIN_EXE}" "-DOBJ=${EFI_BUILD_DIR}/efi_crt.obj"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_xmm.cmake"
         COMMAND "${U7_LINK_EXE}" /nologo /NODEFAULTLIB /SUBSYSTEM:EFI_RUNTIME_DRIVER
             /ENTRY:dxe_main /FIXED:NO /OPT:REF /OPT:ICF /ALIGN:4096 /IGNORE:4108
             "/OUT:${U7NEXT_DXE_OUT}"
@@ -74,6 +89,7 @@ if(UEFISEVEN_BUILD_EFI)
             "${EFI_BUILD_DIR}/dxe_main.obj"
         DEPENDS
             ${_efi_headers}
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_no_xmm.cmake"
             "${CMAKE_CURRENT_SOURCE_DIR}/efi/src/efi_crt.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/efi/src/config.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/efi/src/platform.c"
@@ -149,7 +165,7 @@ if(UEFISEVEN_BUILD_HVFB64)
             "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvfb64/ntoskrnl.def"
             /MACHINE:X64 "/OUT:${DRV_BUILD_DIR}/ntoskrnl.lib"
         COMMAND "${CMAKE_C_COMPILER}" /nologo /std:c11 /O2 /W4 /WX /utf-8 /GS- /Zl /TC /c
-            "${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvfb64/u7gop.c"
+            "/I${GENERATED_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvfb64/u7gop.c"
             "/Fo${DRV_BUILD_DIR}/u7gop.obj"
         COMMAND "${U7_LINK_EXE}" /nologo /NODEFAULTLIB /DRIVER /RELEASE
             /SUBSYSTEM:NATIVE,5.02 /ENTRY:DriverEntry /OPT:REF /OPT:ICF
@@ -158,6 +174,7 @@ if(UEFISEVEN_BUILD_HVFB64)
             "${DRV_BUILD_DIR}/videoprt.lib"
             "${DRV_BUILD_DIR}/ntoskrnl.lib"
         DEPENDS
+            "${U7_VERSION_HEADER}"
             "${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvfb64/u7gop.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvfb64/videoprt.def"
             "${CMAKE_CURRENT_SOURCE_DIR}/drivers/hvfb64/ntoskrnl.def"
@@ -210,7 +227,6 @@ endif()
 # =============================================================================
 # 3. Deterministic C++23 ISO Integrator (uefiseven-iso)
 # =============================================================================
-set(GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
 set(EMBEDDED_ASSETS_HEADER "${GENERATED_DIR}/uefiseven_iso/embedded_assets.hpp")
 set(ASSET_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/winpeshl.ini"

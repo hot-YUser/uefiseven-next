@@ -54,6 +54,12 @@ EFI_STATUS EFIAPI dxe_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
 
     g_orig_ebs = g_bs->ExitBootServices;
     g_bs->ExitBootServices = hooked_exit_boot_services;
+    // Keep the Boot Services table header valid after changing an entry (UEFI spec 4.2).
+    uint32_t crc = 0;
+    g_bs->Hdr.CRC32 = 0;
+    if (!EFI_ERROR(g_bs->CalculateCrc32(g_bs, g_bs->Hdr.HeaderSize, &crc))) {
+        g_bs->Hdr.CRC32 = crc;
+    }
 
     return g_bs->InstallProtocolInterface(
         &ImageHandle, &gUefiSevenNextProtocolGuid, EFI_NATIVE_INTERFACE, &g_proto);

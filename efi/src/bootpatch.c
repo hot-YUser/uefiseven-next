@@ -172,6 +172,20 @@ static BOOLEAN wstr_ieq_ascii(const CHAR16* a, size_t a_chars, const char* b) {
     return i == a_chars;
 }
 
+// winresume.efi also calls ExitBootServices, so it must never be mistaken for winload.
+// Identified by the OriginalFilename value of its version resource. Nothing needs hooking on
+// resume: the hibernated kernel image already carries every in-memory patch.
+static BOOLEAN image_is_winresume(const uint8_t* base, size_t size) {
+    static const CHAR16 kKey[] = u"OriginalFilename";
+    static const char kName[] = "winresume";
+    const size_t key = find_bytes(base, size, (const uint8_t*)kKey, sizeof(kKey));
+    if (key == (size_t)-1) return 0;
+    const size_t val = (key + sizeof(kKey) + 3U) & ~(size_t)3U; // value is DWORD-aligned
+    const size_t name_chars = sizeof(kName) - 1U;
+    if (val + name_chars * sizeof(CHAR16) > size) return 0;
+    return wstr_ieq_ascii((const CHAR16*)(base + val), name_chars, kName);
+}
+
 // Optional Hyper-V Guest Crash MSR (TLFS 0x40000100..0x40000105) KeBugCheckEx stub (crashmsr=1 only)
 static const uint8_t kHvCrashMsrStub[] = {
     0x49, 0x89, 0xD2,                               // mov r10, rdx (P1)
@@ -285,18 +299,13 @@ static uint32_t match_warmreset467_insn(const uint8_t* code, size_t avail, uint8
     return (uint32_t)(idx + 6);
 }
 
-// Win7 hal.dll!HalReturnToFirmware(HalPowerDownRoutine=1) calls HalpPowerOff, which writes
-// legacy PM1a_CNT_BLK and returns on Hyper-V Gen 2 / Hardware-Reduced UEFI, falling through
-// to HalpAcpiReset -> HV_X64_MSR_RESET (causing Shutdown to immediately reboot!).
-//
 // Win7 hal.dll!HalReturnToFirmware(HalPowerDownRoutine=1) calls HalpPowerOff, which relies on
-// legacy PM1a_CNT_BLK + HalpAcpiS5SleepType. On Hyper-V Gen 2 & ACPI 5.0 Hardware-Reduced UEFI,
-// HalpPowerOff returns without cutting power and falls through to HalpAcpiReset -> reboot loop!
+// legacy PM1a_CNT_BLK + HalpAcpiS5SleepType. On Hyper-V Gen 2 and ACPI 5.0 Hardware-Reduced
+// UEFI it returns without cutting power and falls through to HalpAcpiReset, so Shut Down reboots.
 //
-// Replacing HalpPowerOff with an 11-byte zero-XMM, zero-page-table stub that writes
-// `(SLP_TYP_S5 << 2) | SLP_EN(0x20)` directly to ACPI 5.0 FADT.SLEEP_CONTROL_REG (e.g. I/O 0x0405
-// on Hyper-V Gen 2, parsed dynamically from FADT + DSDT \_S5) cleanly powers off at any IRQL
-// while leaving HalReturnToFirmware(3) (Restart) completely untouched.
+// HalpPowerOff is replaced with a zero-XMM stub (at most 21 bytes) that writes the S5 SLP_TYP
+// from DSDT \_S5 plus SLP_EN to PM1a_CNT_BLK and/or the ACPI 5.0 SLEEP_CONTROL_REG (I/O 0x0405
+// on Hyper-V Gen 2). HalReturnToFirmware(3) (Restart) stays untouched.
 static void patch_hal_poweroff_in_memory(uint8_t* base, size_t size) {
     if (!(g_in_hyperv || g_acpi_rep.acpi_no_pm1a) || !g_cfg.hyperv_patches) return;
     const uint16_t pm1a_port = (g_acpi_rep.pm1a_cnt_after > 0U && g_acpi_rep.pm1a_cnt_after <= 0xFFFFU)
@@ -459,7 +468,7 @@ static BOOLEAN hook_winload_image(uint8_t* base, size_t size) {
 static EFI_STATUS EFIAPI hooked_bootmgr_start_boot_app(
     void* AppEntry, void* ImageBase, uint32_t ImageSize, void* ReturnArgs) {
     restore_hook((void*)g_orig_bootmgr_start, g_backup_bootmgr_start);
-    if (ImageBase && ImageSize > 0x1000) {
+    if (ImageBase && ImageSize > 0x1000 && !image_is_winresume((const uint8_t*)ImageBase, ImageSize)) {
         hook_winload_image((uint8_t*)ImageBase, ImageSize);
     }
     return g_orig_bootmgr_start(AppEntry, ImageBase, ImageSize, ReturnArgs);
@@ -468,7 +477,7 @@ static EFI_STATUS EFIAPI hooked_bootmgr_start_boot_app(
 static EFI_STATUS EFIAPI hooked_bootmgfw_start_boot_app(
     void* AppEntry, void* ImageBase, uint32_t ImageSize, void* ReturnArgs) {
     restore_hook((void*)g_orig_bootmgfw_start, g_backup_bootmgfw_start);
-    if (ImageBase && ImageSize > 0x1000) {
+    if (ImageBase && ImageSize > 0x1000 && !image_is_winresume((const uint8_t*)ImageBase, ImageSize)) {
         if (!hook_winload_image((uint8_t*)ImageBase, ImageSize)) {
             static const uint8_t kStartSig[] = {0x41, 0xB8, 0x09, 0x00, 0x00, 0xD0};
             const size_t off = find_bytes((const uint8_t*)ImageBase, ImageSize, kStartSig, sizeof(kStartSig));

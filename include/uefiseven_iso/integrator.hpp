@@ -2,6 +2,7 @@
 
 #include "uefiseven_iso/fat12.hpp"
 #include "uefiseven_iso/json_writer.hpp"
+#include "u7_version.h"
 
 #include <cstdint>
 #include <expected>
@@ -15,7 +16,7 @@
 
 namespace uefiseven_iso {
 
-inline constexpr std::string_view kVersion = "4.1.0";
+inline constexpr std::string_view kVersion = U7_VERSION;
 inline constexpr std::string_view kDefaultTimestampUtc = "2021-10-04T00:00:00Z";
 inline constexpr std::string_view kOfficialUefiSeven130Url =
     "https://github.com/manatails/uefiseven/releases/download/1.30/UefiSeven_1.30.zip";

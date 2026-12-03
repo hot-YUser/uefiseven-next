@@ -1,5 +1,6 @@
 #include "u7_modules.h"
 #include "embedded_dxe.h"
+#include "u7_version.h"
 
 static size_t dp_size(const EFI_DEVICE_PATH_PROTOCOL* dp) {
     size_t total = 0;
@@ -188,7 +189,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
 
     if (cfg.verbose && SystemTable->ConOut && SystemTable->ConOut->ClearScreen) {
         SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
-        u7_puts(SystemTable, u"UefiSeven-Next v4.2.0 (Universal UEFI Class 3 Windows 7 Loader)\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v" U7_VERSION_W u"\r\n");
         u7_puts(SystemTable, cfg.loaded_from_ini ? u"[CONF] Loaded UefiSeven.ini\r\n"
                                                  : u"[CONF] Using built-in defaults\r\n");
     }
@@ -197,35 +198,18 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
     U7_GOP_INFO gop;
     u7_capture_gop(SystemTable, &gop);
 
-    if (cfg.verbose) {
-        u7_puts(SystemTable, in_hv ? u"[PLAT] Microsoft Hyper-V Gen 2 detected\r\n"
-                                   : u"[PLAT] Standard UEFI x64 platform\r\n");
-        if (gop.valid) {
-            u7_puts(SystemTable, u"[GOP ] FB=");
-            u7_put_hex64(SystemTable, gop.fb_base);
-            u7_puts(SystemTable, u" Size=");
-            u7_put_hex64(SystemTable, gop.fb_size);
-            u7_puts(SystemTable, u" W=");
-            u7_put_hex32(SystemTable, gop.width);
-            u7_puts(SystemTable, u" H=");
-            u7_put_hex32(SystemTable, gop.height);
-            u7_puts(SystemTable, u" PPSL=");
-            u7_put_hex32(SystemTable, gop.pixels_per_scanline);
-            u7_puts(SystemTable, u"\r\n");
-        }
-    }
-
     // 3. Dual display engine:
     //    - Bare-metal unlockable 0xC0000 + FB<4G: 1024x768 GOP + VBE 3.0 INT 10h FakeVESA
     //    - Hyper-V Gen 2 / locked 0xC0000 / FB>=4G: clean 64-bit ACPI U7FB GOP handoff for u7gop.sys
     const U7_DISPLAY_STRATEGY disp = u7_setup_display_strategy(SystemTable, &cfg, &gop, in_hv, ivt_claimed);
     if (cfg.verbose) {
-        u7_puts(SystemTable, u"UefiSeven-Next v4.2.0\r\n");
         u7_puts(SystemTable, in_hv ? u"[PLAT] Microsoft Hyper-V Gen 2\r\n"
                                    : u"[PLAT] Standard UEFI x64\r\n");
         if (gop.valid) {
             u7_puts(SystemTable, u"[GOP ] FB=");
             u7_put_hex64(SystemTable, gop.fb_base);
+            u7_puts(SystemTable, u" Size=");
+            u7_put_hex64(SystemTable, gop.fb_size);
             u7_puts(SystemTable, u" W=");
             u7_put_hex32(SystemTable, gop.width);
             u7_puts(SystemTable, u" H=");
