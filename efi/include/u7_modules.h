@@ -22,7 +22,7 @@ ACPI_PATCH_REPORT u7_patch_acpi_tables(
 
 // bootpatch.c: Platform-gated 4-stage bootmgfw -> bootmgr -> winload -> kernel patcher
 void u7_bootpatch_init(EFI_SYSTEM_TABLE* st);
-void u7_bootpatch_configure(const U7_CONFIG* cfg, BOOLEAN in_hyperv);
+void u7_bootpatch_configure(const U7_CONFIG* cfg, BOOLEAN in_hyperv, BOOLEAN u7fb_display);
 void u7_bootpatch_record_acpi(const ACPI_PATCH_REPORT* rep);
 EFI_STATUS u7_bootpatch_hook_bootmgfw(void* image_base, uint64_t image_size);
 void u7_bootpatch_on_exit_boot_services(void);

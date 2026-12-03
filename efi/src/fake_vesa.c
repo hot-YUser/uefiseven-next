@@ -224,12 +224,22 @@ typedef enum {
 
 static void sanitize_broken_ivt10(void) {
     // When falling back to ACPI U7FB on bare-metal without a working INT 10h handler,
-    // ensure IVT[0x10] does not point to garbage/unmapped opcodes so vga.sys exits cleanly
-    // (identical to Hyper-V Gen 2) instead of crashing inside x86BiosCall.
-    if (!is_int10h_handler_defined() && probe_writable_u8(0x00000040ULL)) {
+    // NEVER leave IVT[0x10] pointing at 0000:0000 (Win7 hal!x86BiosCall executes 00 00
+    // at 0000:0000 in an infinite 100% CPU spinloop on real PCIe GPU machines).
+    // Install a 5-byte safe real-mode stub at 0000:0600 (`mov ax, 0x014F; stc; iret`)
+    // inside Page 0 so any legacy INT 10h returns "unsupported" cleanly in nanoseconds.
+    if (!is_int10h_handler_defined() &&
+        probe_writable_u8(0x00000040ULL) &&
+        probe_writable_u8(0x00000600ULL)) {
+        static const uint8_t kSafeInt10Stub[5] = {
+            0xB8, 0x4F, 0x01, // mov ax, 0x014F (VBE unsupported)
+            0xF9,             // stc
+            0xCF              // iret
+        };
+        u7_memcpy((void*)(uintptr_t)0x00000600ULL, kSafeInt10Stub, sizeof(kSafeInt10Stub));
         volatile uint16_t* ivt10 = (volatile uint16_t*)(uintptr_t)0x00000040ULL;
-        ivt10[0] = 0;
-        ivt10[1] = 0;
+        ivt10[0] = 0x0600U;
+        ivt10[1] = 0x0000U;
     }
 }
 

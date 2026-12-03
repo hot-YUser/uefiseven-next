@@ -28,7 +28,7 @@
 | --- | --- | --- | --- |
 | **Legacy BIOS / CSM** | Native VGA BIOS | None (`UefiSevenNext.efi` never runs) | OFF (100% stock) |
 | **Bare-metal UEFI Class 3 / VMware / VirtualBox (`0xC0000` unlockable, `FB < 4 GiB`)** | **FakeVESA `INT 10h`** (`1024×768` GOP + `LegacyRegion v1/v2 + Fixed MTRR` + `0x00FB` VBE 3.0) + optional `U7FB_FLAG_BSOD` | **None** (unless Hardware-Reduced ACPI lacks `PM1a_CNT`) | **OFF** (100% Microsoft-signed, zero watermark) |
-| **Locked-`0xC0000` / Above-4G ReBAR (`FB >= 4 GiB`) UEFI Class 3 / QEMU OVMF** | **Read-only 64-bit ACPI `"U7FB"` + `u7gop.sys`** (`U7FB_FLAG_DISPLAY \| U7FB_FLAG_BSOD`) | **None** (unless Hardware-Reduced ACPI lacks `PM1a_CNT` / 32-bit FADT regs) | ON (for `u7gop.sys`) |
+| **Locked-`0xC0000` / Above-4G ReBAR (`FB >= 4 GiB`) UEFI Class 3 / QEMU OVMF** | **Read-only 64-bit ACPI `"U7FB"` + `u7gop.sys`** (`U7FB_FLAG_DISPLAY \| U7FB_FLAG_BSOD`, exclusive VGA-range claim blocking `VgaSave`) | **Universal UEFI Class 3 guards** (`bootvid.dll` VGA guard, `hal.dll` SMP `[reg+0x467]`, `ntoskrnl` ESU `IBRS 0x5D`, safe `0000:0600` `INT 10h` stub, plus Hardware-Reduced ACPI when needed) | ON (for `u7gop.sys`) |
 | **Hyper-V Generation 2 (VMBus-only, Dynamic Memory, Multi-vCPU)** | **Read-only 64-bit ACPI `"U7FB"` + `u7gop.sys`** (`U7FB_FLAG_DISPLAY \| U7FB_FLAG_BSOD`) + **`u7kbd.sys`** (VMBus keyboard & clean shutdown) | **Platform-gated Gen 2 patches** (verified via `.pdata` & PE section flags, incl. ACPI S5 `HalpPowerOff`) | ON (for `u7gop.sys` / `u7kbd.sys`) |
 
 ### What UefiSeven-Next Normalizes on Hyper-V Gen 2 (All Strictly In-RAM)
@@ -64,7 +64,7 @@ Verified autonomously on **Windows 11 + Hyper-V Generation 2** (**Secure Boot Of
 ```cmd
 scripts\build_release.cmd
 ```
-Builds the entire suite (`UefiSevenNext.efi`, `UefiSevenNextDxe.efi`, `u7gop.sys`, `u7kbd.sys`, `uefiseven-iso.exe`, `uefiseven-deploy.exe`), runs all **6 CTest suites**, and stages a portable release bundle under `dist\UefiSeven-Next-v4.1.1-win64\`.
+Builds the entire suite (`UefiSevenNext.efi`, `UefiSevenNextDxe.efi`, `u7gop.sys`, `u7kbd.sys`, `uefiseven-iso.exe`, `uefiseven-deploy.exe`), runs all **6 CTest suites**, and stages a portable release bundle under `dist\UefiSeven-Next-v4.2.0-win64\`.
 
 ### Manual CMake + Ninja (Windows x64 / Linux)
 ```powershell

@@ -12,6 +12,7 @@ typedef EFI_STATUS (EFIAPI *FN_OSL_FWP_SETUP1)(NT_LOADER_PARAMETER_BLOCK* Loader
 static EFI_SYSTEM_TABLE* g_st = NULL;
 static U7_CONFIG g_cfg;
 static BOOLEAN g_in_hyperv = 0;
+static BOOLEAN g_u7fb_display = 0;
 static ACPI_PATCH_REPORT g_acpi_rep;
 
 static FN_START_BOOT_APP g_orig_bootmgfw_start = NULL;
@@ -34,6 +35,7 @@ static struct {
     BOOLEAN acpi_enter_patched;
     BOOLEAN hal_warmreset_patched;
     BOOLEAN hal_poweroff_patched;
+    BOOLEAN bootvid_patched;
 } g_diag;
 
 static void write_wp_mem(void* dst, const void* src, size_t len) {
@@ -213,22 +215,24 @@ static void patch_ntoskrnl_in_memory(uint8_t* base, size_t size) {
                 }
             }
         }
+    }
 
-        // 2. Win7 ESU (2020-2026) spurious BugCheck 0x5D ('IBRS') on asymmetric/Gen 2 APs
-        if (g_cfg.ibrs_patch) {
-            static const uint8_t kIbrsSig[] = {0xB9, 0x5D, 0x00, 0x00, 0x00, 0xBA, 0x49, 0x42, 0x52, 0x53};
-            const size_t ibrs_rva = find_bytes(base, size, kIbrsSig, sizeof(kIbrsSig));
-            if (ibrs_rva != (size_t)-1) {
-                uint32_t fn_begin = 0, fn_end = 0;
-                if (pe_find_pdata_func(base, size, (uint32_t)ibrs_rva, &fn_begin, &fn_end)) {
-                    const uint32_t scan_lo = (ibrs_rva > fn_begin + 24U) ? (uint32_t)(ibrs_rva - 24U) : fn_begin;
-                    for (uint32_t p = scan_lo; p + 3 <= (uint32_t)ibrs_rva; ++p) {
-                        if (base[p] == 0x3B && base[p + 1] == 0xC2 && base[p + 2] == 0x74) {
-                            const uint8_t jmp_op = 0xEB;
-                            write_wp_mem(base + p + 2, &jmp_op, 1);
-                            g_diag.ntos_ibrs_patched = 1;
-                            break;
-                        }
+    // 2. Universal Win7 ESU (2020-2026) spurious BugCheck 0x5D ('IBRS') guard for all modern
+    //    hybrid/asymmetric x64 CPUs (Intel 12th+, AMD Zen 4/5, Hyper-V Gen 2). Zero effect on
+    //    stock 2011 RTM kernels where the .pdata-verified signature is absent.
+    if (g_cfg.ibrs_patch) {
+        static const uint8_t kIbrsSig[] = {0xB9, 0x5D, 0x00, 0x00, 0x00, 0xBA, 0x49, 0x42, 0x52, 0x53};
+        const size_t ibrs_rva = find_bytes(base, size, kIbrsSig, sizeof(kIbrsSig));
+        if (ibrs_rva != (size_t)-1) {
+            uint32_t fn_begin = 0, fn_end = 0;
+            if (pe_find_pdata_func(base, size, (uint32_t)ibrs_rva, &fn_begin, &fn_end)) {
+                const uint32_t scan_lo = (ibrs_rva > fn_begin + 24U) ? (uint32_t)(ibrs_rva - 24U) : fn_begin;
+                for (uint32_t p = scan_lo; p + 3 <= (uint32_t)ibrs_rva; ++p) {
+                    if (base[p] == 0x3B && base[p + 1] == 0xC2 && base[p + 2] == 0x74) {
+                        const uint8_t jmp_op = 0xEB;
+                        write_wp_mem(base + p + 2, &jmp_op, 1);
+                        g_diag.ntos_ibrs_patched = 1;
+                        break;
                     }
                 }
             }
@@ -353,12 +357,24 @@ static void patch_hal_poweroff_in_memory(uint8_t* base, size_t size) {
     }
 }
 
+static void patch_bootvid_in_memory(uint8_t* base, size_t size) {
+    // Universal pure-UEFI Class 3 guard (Win8/10 model): when u7gop.sys owns the UEFI GOP
+    // framebuffer (U7FB_FLAG_DISPLAY), prevent legacy bootvid.dll from calling INT 10h or
+    // writing 1987 VGA ports (0x3C4/0x3D4/0x3CE) that blank real bare-metal PCIe GPU panels.
+    if (!g_u7fb_display) return;
+    void* vid_init = pe_find_export(base, size, "VidInitialize");
+    if (!vid_init) return;
+    static const uint8_t kRetFalse[3] = {0x31, 0xC0, 0xC3}; // xor eax, eax; ret
+    write_wp_mem(vid_init, kRetFalse, sizeof(kRetFalse));
+    g_diag.bootvid_patched = 1;
+}
+
 static void patch_hal_in_memory(uint8_t* base, size_t size) {
     patch_hal_poweroff_in_memory(base, size);
 
-    // Strictly gated to Hyper-V Gen 2: HalStartNextProcessor accesses legacy BIOS warm-reset vector [reg+0x467]
-    // on unmapped physical page 0, triggering BugCheck 0x50 when starting APs (#1..N).
-    if (!g_in_hyperv || !g_cfg.hyperv_patches || !g_cfg.smp_patch) return;
+    // Universal pure-UEFI Class 3 / Hyper-V Gen 2 SMP guard: HalStartNextProcessor accesses
+    // obsolete 1984 PC/AT BIOS warm-reset vector [reg+0x467] when starting AP cores (#1..N).
+    if (!((g_in_hyperv && g_cfg.hyperv_patches) || g_u7fb_display) || !g_cfg.smp_patch) return;
 
     // Locate the unique 0x00000467 disp32 load `mov r32, [r64+0x467]` and verify the save/write/restore
     // triple (1 load + 2 stores to [base+0x467]) all live inside the exact same .pdata function.
@@ -419,6 +435,8 @@ static EFI_STATUS EFIAPI hooked_osl_fwp_kernel_setup_phase1(NT_LOADER_PARAMETER_
                 patch_acpi_sys_in_memory((uint8_t*)ent->DllBase, ent->SizeOfImage);
             } else if (wstr_ieq_ascii(ent->BaseDllName.Buffer, nchars, "hal.dll")) {
                 patch_hal_in_memory((uint8_t*)ent->DllBase, ent->SizeOfImage);
+            } else if (wstr_ieq_ascii(ent->BaseDllName.Buffer, nchars, "bootvid.dll")) {
+                patch_bootvid_in_memory((uint8_t*)ent->DllBase, ent->SizeOfImage);
             }
         }
     }
@@ -473,11 +491,13 @@ void u7_bootpatch_init(EFI_SYSTEM_TABLE* st) {
     u7_memset(&g_acpi_rep, 0, sizeof(g_acpi_rep));
     u7_memset(&g_diag, 0, sizeof(g_diag));
     g_in_hyperv = 0;
+    g_u7fb_display = 0;
 }
 
-void u7_bootpatch_configure(const U7_CONFIG* cfg, BOOLEAN in_hyperv) {
+void u7_bootpatch_configure(const U7_CONFIG* cfg, BOOLEAN in_hyperv, BOOLEAN u7fb_display) {
     if (cfg) u7_memcpy(&g_cfg, cfg, sizeof(g_cfg));
     g_in_hyperv = in_hyperv;
+    g_u7fb_display = u7fb_display;
 }
 
 void u7_bootpatch_record_acpi(const ACPI_PATCH_REPORT* rep) {
@@ -515,6 +535,7 @@ void u7_bootpatch_on_exit_boot_services(void) {
     u7_puts(g_st, g_diag.acpi_enter_patched ? u"  acpi.sys EnterAcpi    : PATCHED\r\n" : u"  acpi.sys EnterAcpi    : n/a\r\n");
     u7_puts(g_st, g_diag.hal_warmreset_patched ? u"  hal.dll SMP WarmReset : PATCHED\r\n" : u"  hal.dll SMP WarmReset : n/a\r\n");
     u7_puts(g_st, g_diag.hal_poweroff_patched ? u"  hal.dll UEFI PowerOff : PATCHED\r\n" : u"  hal.dll UEFI PowerOff : n/a\r\n");
+    u7_puts(g_st, g_diag.bootvid_patched ? u"  bootvid.dll VGA Guard : PATCHED\r\n" : u"  bootvid.dll VGA Guard : n/a\r\n");
     u7_puts(g_st, g_diag.ntos_crashmsr_patched ? u"  ntoskrnl CrashMSR     : ENABLED\r\n" : u"  ntoskrnl CrashMSR     : OFF\r\n");
     if (g_st->BootServices && g_st->BootServices->Stall) {
         g_st->BootServices->Stall(1500000);

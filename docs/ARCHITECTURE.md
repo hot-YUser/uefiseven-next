@@ -1,4 +1,4 @@
-# Technical Architecture — UefiSeven-Next v4.1.1
+# Technical Architecture — UefiSeven-Next v4.2.0
 
 This document details every firmware invariant, ACPI normalization, in-memory boot hook, display strategy, and WinPE 3.1 mechanism implemented in **UefiSeven-Next**.
 
@@ -52,13 +52,14 @@ efi/
    - `platform.c` prefers `SystemTable->ConsoleOutHandle` GOP (critical on multi-GPU iGPU+dGPU UEFI hardware) and attempts native `1024×768` mode switching; if unavailable on 16:9 panels, `ForceVideoModeHack` aligns `GOP->Mode->Info` to `1024×768` while preserving the real hardware `PixelsPerScanLine` stride.
    - `loader_main.c` claims real-mode IVT Page 0 (`0x00000000`) upfront. `fake_vesa.c` unlocks `0xC0000..0xCFFFF` via `already-writable → EFI_LEGACY_REGION_PROTOCOL (v1) → EFI_LEGACY_REGION2_PROTOCOL (v2) → Fixed MTRR (0x268/0x269)` and installs exact VBE 3.0 structures (`VBE_INFO` 256B at `C000:0000`, `VBE_MODE_INFO` 256B at `C000:0100` with `ModeAttributes = 0x00FB` non-VGA LFB-only & zero `WinA/B`, verified 157-byte 16-bit `INT 10h` handler at `C000:0200`, IVT `0x0040 → C000:0200`).
    - `loader_main.c` sets `U7FB_FLAG_BSOD` ONLY (omitting `U7FB_FLAG_DISPLAY`) and skips hooking `bootmgfw.original.efi` unless Hardware-Reduced ACPI (`acpi_no_pm1a`) requires the `ACPIEnableEnterACPIMode` guard.
-2. **Hyper-V Gen 2, Hardware-Locked `0xC0000`, Above-4G/ReBAR (`FB >= 4 GiB`), or `force_u7fb=1`**:
-   - `fake_vesa.c` sanitizes any broken `IVT[0x10]` vector to `0000:0000` so legacy `vga.sys` exits cleanly without hanging in `x86BiosCall`.
+2. **Hyper-V Gen 2, Hardware-Locked `0xC0000`, Above-4G/ReBAR (`FB >= 4 GiB`), or `force_u7fb=1` (Universal Win8/10-Style Pure UEFI Class 3 Path)**:
+   - `fake_vesa.c` installs a 5-byte safe real-mode `INT 10h` stub (`mov ax, 0x014F; stc; iret`) at `0000:0600` inside Page 0 (never `0000:0000`) so any legacy `hal!x86BiosCall(0x10)` returns `"unsupported"` in nanoseconds instead of spinning at 100% CPU.
    - `acpi_patch.c` appends a 72-byte read-only **`"U7FB"`** table (with `U7FB_FLAG_DISPLAY | U7FB_FLAG_BSOD` encoded in `Version` upper 16 bits, 100% backward-compatible with v3) to rebuilt XSDT and RSDT.
+   - `u7gop.sys` (`Start=0`, `Group="Video Init"`) claims legacy VGA ranges (`0x3B0..0x3BB`, `0x3C0..0x3DF`, `0xA0000..0xBFFFF`) exclusively via official `VideoPortVerifyAccessRanges` without writing to any VGA port, causing inbox `VgaSave` (`vga.sys`, `Start=1`) to cleanly abort on bare-metal PCIe GPU systems instead of blanking the GOP panel.
    - `bootpatch.c` hooks `bootmgfw` (`ImgArchEfiStartBootApplication`, exact 4-arg Vista/Win7 ABI) → `bootmgr` (WIM/WinPE) → `winload!OslFwpKernelSetupPhase1` using integer-only `__movsb`/`__stosb` (**`0` XMM instructions**, immune to `CR0.TS=1` inside Windows Boot Manager):
-     - Verifies `ntoskrnl.exe!InitializeDynamicPartitioningPolicy` resides in a discardable `INIT` section (`IMAGE_SCN_MEM_DISCARDABLE`, PatchGuard-immune) before writing `0xC3`.
-     - Verifies `acpi.sys!ACPIEnableEnterACPIMode` (active on Hyper-V Gen 2 and Hardware-Reduced ACPI `acpi_no_pm1a` bare-metal platforms) and `ntoskrnl.exe` ESU `IBRS` check within exact `.pdata` function bounds.
-     - Uses a register-agnostic x64 decoder (`match_warmreset467_insn`) within a single `.pdata` function to NOP the 3 legacy `[reg+0x467]` warm-reset accesses in `hal.dll!HalStartNextProcessor`.
+     - Patches `bootvid.dll!VidInitialize` (resolved via PE Export Table) to `xor eax, eax; ret` when `U7FB_FLAG_DISPLAY` is active so legacy `bootvid.dll` never pokes 1987 VGA ports `0x3C4`/`0x3D4`/`0x3CE` or calls `INT 10h`.
+     - Universally guards `ntoskrnl.exe` ESU `IBRS` check (`0x5D`) across all modern hybrid/asymmetric x64 CPUs (0 bytes touched on stock 2011 RTM kernels) and NOPs the 3 obsolete `[reg+0x467]` warm-reset accesses in `hal.dll!HalStartNextProcessor` across all pure UEFI Class 3 / Hyper-V Gen 2 platforms (both strictly verified within `.pdata` bounds).
+     - On Hyper-V Gen 2 & Hardware-Reduced ACPI (`acpi_no_pm1a`), patches `ntoskrnl.exe!InitializeDynamicPartitioningPolicy` (verified in discardable `INIT` section), `acpi.sys!ACPIEnableEnterACPIMode`, and `hal.dll!HalpPowerOff` (20-byte DSDT `\_S5` + FADT S5 stub).
 
 ---
 

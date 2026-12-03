@@ -219,6 +219,17 @@ _Static_assert(offsetof(KBUGCHECK_CALLBACK_RECORD, State) == 0x38, "KBUGCHECK_CA
 
 typedef void (__stdcall *PDRIVER_REINITIALIZE)(PVOID DriverObject, PVOID Context, ULONG Count);
 
+typedef struct {
+    LONGLONG RangeStart;
+    ULONG    RangeLength;
+    UCHAR    RangeInIoSpace;
+    UCHAR    RangeVisible;
+    UCHAR    RangeShareable;
+    UCHAR    RangePassive;
+} VIDEO_ACCESS_RANGE;
+
+_Static_assert(sizeof(VIDEO_ACCESS_RANGE) == 0x10, "VIDEO_ACCESS_RANGE must be 16 bytes");
+
 __declspec(dllimport) ULONG __stdcall VideoPortInitialize(
     PVOID Argument1, PVOID Argument2, VIDEO_HW_INITIALIZATION_DATA* HwInitData, PVOID HwContext);
 __declspec(dllimport) VP_STATUS __stdcall VideoPortMapMemory(
@@ -228,6 +239,8 @@ __declspec(dllimport) VP_STATUS __stdcall VideoPortUnmapMemory(
 __declspec(dllimport) void __stdcall VideoPortZeroMemory(PVOID Destination, ULONG Length);
 __declspec(dllimport) VP_STATUS __stdcall VideoPortSetRegistryParameters(
     PVOID HwDeviceExtension, const uint16_t* ValueName, PVOID ValueData, ULONG ValueDataLength);
+__declspec(dllimport) VP_STATUS __stdcall VideoPortVerifyAccessRanges(
+    PVOID HwDeviceExtension, ULONG NumAccessRanges, VIDEO_ACCESS_RANGE* AccessRanges);
 
 __declspec(dllimport) void __stdcall IoRegisterBootDriverReinitialization(
     PVOID DriverObject, PDRIVER_REINITIALIZE DriverReinitializationRoutine, PVOID Context);
@@ -438,7 +451,7 @@ static void __stdcall u7gop_bugcheck_callback(PVOID Buffer, ULONG Length) {
     bsod_draw_str(ctx, margin_x, y, scale + 1U, ":(", fg);
     y += 16U * (scale + 1U);
 
-    bsod_draw_str(ctx, margin_x, y, scale, "WINDOWS 7 UEFI CLASS 3 STOP SCREEN [UEFISEVEN-NEXT V4.1.1]", accent);
+    bsod_draw_str(ctx, margin_x, y, scale, "WINDOWS 7 UEFI CLASS 3 STOP SCREEN [UEFISEVEN-NEXT V4.2.0]", accent);
     y += line_h * 2U;
 
     const uint64_t code = KiBugCheckData[0];
@@ -617,6 +630,16 @@ static VP_STATUS __stdcall u7gop_find_adapter(
     if ((u7fb_get_flags(&tbl) & U7FB_FLAG_DISPLAY) == 0U) {
         return ERROR_DEV_NOT_EXIST;
     }
+
+    // Claim legacy VGA ranges exclusively (without ever touching those ports) so inbox
+    // VgaSave (vga.sys, Start=1) cleanly aborts on bare-metal PCIe GPU systems instead of
+    // poking 0x3C4/0x3D4 or calling INT 10h and blanking the UEFI GOP display.
+    VIDEO_ACCESS_RANGE vga_ranges[3];
+    VideoPortZeroMemory(vga_ranges, sizeof(vga_ranges));
+    vga_ranges[0].RangeStart = 0x3B0LL;   vga_ranges[0].RangeLength = 0x0CU;    vga_ranges[0].RangeInIoSpace = 1; vga_ranges[0].RangeVisible = 1;
+    vga_ranges[1].RangeStart = 0x3C0LL;   vga_ranges[1].RangeLength = 0x20U;    vga_ranges[1].RangeInIoSpace = 1; vga_ranges[1].RangeVisible = 1;
+    vga_ranges[2].RangeStart = 0xA0000LL; vga_ranges[2].RangeLength = 0x20000U; vga_ranges[2].RangeInIoSpace = 0; vga_ranges[2].RangeVisible = 1;
+    (void)VideoPortVerifyAccessRanges(HwDeviceExtension, 3U, vga_ranges);
 
     U7GOP_EXT* ext = (U7GOP_EXT*)HwDeviceExtension;
     ext->FbBase = tbl.FrameBufferBase;

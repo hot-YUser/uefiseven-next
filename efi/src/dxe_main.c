@@ -16,7 +16,8 @@ static EFI_STATUS EFIAPI proto_configure(const U7_CONFIG* Config, const U7_GOP_I
     if (Config) g_cfg = *Config;
     if (Gop) g_gop = *Gop;
     g_in_hyperv = InHyperV;
-    u7_bootpatch_configure(&g_cfg, g_in_hyperv);
+    const BOOLEAN u7fb_display = (g_gop.valid && ((g_gop.u7fb_flags & U7FB_FLAG_DISPLAY) != 0U)) ? 1 : 0;
+    u7_bootpatch_configure(&g_cfg, g_in_hyperv, u7fb_display);
     return EFI_SUCCESS;
 }
 
@@ -49,7 +50,7 @@ EFI_STATUS EFIAPI dxe_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
     u7_capture_gop(g_st, &g_gop);
 
     u7_bootpatch_init(SystemTable);
-    u7_bootpatch_configure(&g_cfg, g_in_hyperv);
+    u7_bootpatch_configure(&g_cfg, g_in_hyperv, 0);
 
     g_orig_ebs = g_bs->ExitBootServices;
     g_bs->ExitBootServices = hooked_exit_boot_services;

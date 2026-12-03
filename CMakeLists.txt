@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(uefiseven-next
-    VERSION 4.1.1
+    VERSION 4.2.0
     DESCRIPTION "UefiSeven-Next: Pure-UEFI x64 Windows 7 compatibility suite (Hyper-V Gen 2 + UEFI Class 3 + deterministic C++23 ISO integrator)"
     LANGUAGES C CXX
 )

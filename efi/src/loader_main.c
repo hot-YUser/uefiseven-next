@@ -188,7 +188,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
 
     if (cfg.verbose && SystemTable->ConOut && SystemTable->ConOut->ClearScreen) {
         SystemTable->ConOut->ClearScreen(SystemTable->ConOut);
-        u7_puts(SystemTable, u"UefiSeven-Next v4.1.1 (Universal UEFI Class 3 Windows 7 Loader)\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v4.2.0 (Universal UEFI Class 3 Windows 7 Loader)\r\n");
         u7_puts(SystemTable, cfg.loaded_from_ini ? u"[CONF] Loaded UefiSeven.ini\r\n"
                                                  : u"[CONF] Using built-in defaults\r\n");
     }
@@ -220,7 +220,7 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
     //    - Hyper-V Gen 2 / locked 0xC0000 / FB>=4G: clean 64-bit ACPI U7FB GOP handoff for u7gop.sys
     const U7_DISPLAY_STRATEGY disp = u7_setup_display_strategy(SystemTable, &cfg, &gop, in_hv, ivt_claimed);
     if (cfg.verbose) {
-        u7_puts(SystemTable, u"UefiSeven-Next v4.1.1\r\n");
+        u7_puts(SystemTable, u"UefiSeven-Next v4.2.0\r\n");
         u7_puts(SystemTable, in_hv ? u"[PLAT] Microsoft Hyper-V Gen 2\r\n"
                                    : u"[PLAT] Standard UEFI x64\r\n");
         if (gop.valid) {
@@ -393,9 +393,15 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE* SystemTable
         u7_puts(SystemTable, u"\r\n");
     }
 
-    // 7. Install 4-stage runtime boot hook ONLY when platform needs it (zero overhead on standard bare-metal!)
+    // 7. Install 4-stage runtime boot hook whenever platform needs universal UEFI Class 3 / modern CPU guards:
+    //    - Pure UEFI GOP (U7_DISPLAY_UEFI_GOP_U7FB): bootvid.dll VGA guard + hal.dll SMP [reg+0x467] + IBRS 0x5D
+    //    - Non-CSM UEFI with ibrs_patch=1: Win7 ESU IBRS 0x5D guard (0 bytes touched on 2011 RTM kernels)
+    //    - Hyper-V Gen 2 / Hardware-Reduced ACPI: DynPart + acpi.sys EnterAcpi + hal.dll S5 PowerOff
+    const BOOLEAN u7fb_display = (disp == U7_DISPLAY_UEFI_GOP_U7FB) ? 1 : 0;
     const BOOLEAN need_boot_hook =
-        (in_hv && cfg.hyperv_patches) || acpi_rep.patched_fadt || acpi_rep.acpi_no_pm1a || cfg.crash_msr;
+        (in_hv && cfg.hyperv_patches) || u7fb_display ||
+        (disp != U7_DISPLAY_NATIVE_VBIOS && cfg.ibrs_patch) ||
+        acpi_rep.patched_fadt || acpi_rep.acpi_no_pm1a || cfg.crash_msr;
     if (need_boot_hook) {
         EFI_LOADED_IMAGE_PROTOCOL* child_li = NULL;
         if (!EFI_ERROR(bs->HandleProtocol(child_handle, &gEfiLoadedImageProtocolGuid, (void**)&child_li)) && child_li) {
